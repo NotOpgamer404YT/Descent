@@ -47,7 +47,10 @@ pub fn validate_api_key(raw: &str) -> Result<String, ValidationError> {
 
 pub fn validate_endpoint(raw: &str) -> Result<String, ValidationError> {
     let ep = raw.trim().trim_end_matches('/');
-    if !(ep.starts_with("https://") || ep.starts_with("http://localhost") || ep.starts_with("http://127.0.0.1")) {
+    if !(ep.starts_with("https://")
+        || ep.starts_with("http://localhost")
+        || ep.starts_with("http://127.0.0.1"))
+    {
         return Err(ValidationError::InvalidEndpoint);
     }
     Ok(ep.to_string())
@@ -127,7 +130,10 @@ mod tests {
     }
     #[test]
     fn rejects_empty_and_long_usernames() {
-        assert_eq!(validate_username("   "), Err(ValidationError::EmptyUsername));
+        assert_eq!(
+            validate_username("   "),
+            Err(ValidationError::EmptyUsername)
+        );
         assert_eq!(
             validate_username(&"a".repeat(41)),
             Err(ValidationError::UsernameTooLong)

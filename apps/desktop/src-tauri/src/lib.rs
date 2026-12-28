@@ -2,7 +2,9 @@
 //! can ask whether a key exists, but can never read one back.
 
 use descent_ai::{AiClient, ChatMessage, ConnectionTestResult, ProviderSettings};
-use descent_core::{validate_api_key, validate_endpoint, validate_username, ProfileContext, ProviderId};
+use descent_core::{
+    validate_api_key, validate_endpoint, validate_username, ProfileContext, ProviderId,
+};
 use descent_storage::{
     ActivityEntry, Conversation, CredentialStore, KeyringCredentialStore, Message, ProviderConfig,
     Store,
@@ -32,15 +34,14 @@ pub struct SetupState {
 }
 
 fn setup_state(state: &AppState) -> CmdResult<SetupState> {
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     let profile = store.get_profile().map_err(|e| e.to_string())?;
     let cfg = store.get_provider_config().map_err(|e| e.to_string())?;
     let (provider, model, endpoint) = match &cfg {
-        Some(c) => (
-            Some(c.provider),
-            c.model.clone(),
-            c.endpoint.clone(),
-        ),
+        Some(c) => (Some(c.provider), c.model.clone(), c.endpoint.clone()),
         None => (None, String::new(), None),
     };
     let has_api_key = provider
@@ -66,7 +67,10 @@ fn get_setup_state(state: State<'_, AppState>) -> CmdResult<SetupState> {
 #[tauri::command]
 fn save_username(state: State<'_, AppState>, username: String) -> CmdResult<SetupState> {
     let name = validate_username(&username).map_err(|e| e.to_string())?;
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     store.set_username(&name).map_err(|e| e.to_string())?;
     store
         .log_activity("profile", "Username updated")
@@ -119,7 +123,10 @@ async fn test_provider_connection(
         .test_connection(&settings, &key)
         .await
         .map_err(|e| e.to_string());
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     let _ = store.log_activity(
         "connection_test",
         if result.is_ok() {
@@ -151,7 +158,10 @@ async fn save_provider_config(
             .set_api_key(input.provider, &key)
             .map_err(|e| e.to_string())?;
     }
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     store
         .save_provider_config(&ProviderConfig {
             provider: input.provider,
@@ -176,8 +186,17 @@ fn delete_api_key(state: State<'_, AppState>, provider: ProviderId) -> CmdResult
 #[tauri::command]
 fn complete_setup(state: State<'_, AppState>, skipped_ai: bool) -> CmdResult<SetupState> {
     {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
-        if store.get_profile().map_err(|e| e.to_string())?.username.trim().is_empty() {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
+        if store
+            .get_profile()
+            .map_err(|e| e.to_string())?
+            .username
+            .trim()
+            .is_empty()
+        {
             return Err("Please enter a username before finishing setup.".into());
         }
         if !skipped_ai {
@@ -189,7 +208,9 @@ fn complete_setup(state: State<'_, AppState>, skipped_ai: bool) -> CmdResult<Set
                 return Err("Configure an AI provider, or choose to skip AI setup.".into());
             }
         }
-        store.complete_setup(skipped_ai).map_err(|e| e.to_string())?;
+        store
+            .complete_setup(skipped_ai)
+            .map_err(|e| e.to_string())?;
     }
     setup_state(&state)
 }
@@ -255,9 +276,13 @@ async fn send_message(
         return Err("Message must not be empty.".into());
     }
     let s = setup_state(&state)?;
-    let provider = s.provider.ok_or("No AI provider is configured. Open Settings to add one.")?;
+    let provider = s
+        .provider
+        .ok_or("No AI provider is configured. Open Settings to add one.")?;
     if !s.ai_configured {
-        return Err("No API key is stored for the selected provider. Open Settings to add one.".into());
+        return Err(
+            "No API key is stored for the selected provider. Open Settings to add one.".into(),
+        );
     }
     let api_key = state
         .creds
@@ -282,13 +307,18 @@ async fn send_message(
     // Create/load conversation and build history under the lock, then release
     // the lock before the network call.
     let (conversation_id, history) = {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         let conv_id = match &input.conversation_id {
             Some(id) => id.clone(),
-            None => store
-                .create_conversation(input.content.trim())
-                .map_err(|e| e.to_string())?
-                .id,
+            None => {
+                store
+                    .create_conversation(input.content.trim())
+                    .map_err(|e| e.to_string())?
+                    .id
+            }
         };
         store
             .add_message(&conv_id, "user", input.content.trim())
@@ -310,7 +340,10 @@ async fn send_message(
         .await
         .map_err(|e| e.to_string())?;
 
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     store
         .add_message(&conversation_id, "assistant", &reply)
         .map_err(|e| e.to_string())?;
@@ -355,8 +388,8 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data dir");
-            let store = Store::open(&data_dir.join("descent.db"))
-                .expect("failed to open Descent database");
+            let store =
+                Store::open(&data_dir.join("descent.db")).expect("failed to open Descent database");
             app.manage(AppState {
                 store: Mutex::new(store),
                 creds: KeyringCredentialStore,

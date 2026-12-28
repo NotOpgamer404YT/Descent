@@ -12,9 +12,9 @@ use chrono::{DateTime, Utc};
 use descent_core::{ProviderId, UserProfile};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -198,11 +198,12 @@ impl Store {
     }
 
     pub fn ai_was_skipped(&self) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT ai_skipped FROM profile WHERE id = 1",
-            [],
-            |r| r.get::<_, i64>(0),
-        )? != 0)
+        Ok(self
+            .conn
+            .query_row("SELECT ai_skipped FROM profile WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })?
+            != 0)
     }
 
     pub fn save_provider_config(&self, cfg: &ProviderConfig) -> Result<()> {
@@ -212,7 +213,9 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, model=excluded.model,
                endpoint=excluded.endpoint, updated_at=excluded.updated_at",
             params![
-                serde_json::to_string(&cfg.provider).unwrap_or_default().trim_matches('"'),
+                serde_json::to_string(&cfg.provider)
+                    .unwrap_or_default()
+                    .trim_matches('"'),
                 cfg.model,
                 cfg.endpoint,
                 Utc::now().to_rfc3339()
@@ -237,20 +240,24 @@ impl Store {
             )
             .optional()?;
         Ok(row.and_then(|(p, model, endpoint)| {
-            serde_json::from_str(&format!("\"{p}\"")).ok().map(|provider| ProviderConfig {
-                provider,
-                model,
-                endpoint,
-            })
+            serde_json::from_str(&format!("\"{p}\""))
+                .ok()
+                .map(|provider| ProviderConfig {
+                    provider,
+                    model,
+                    endpoint,
+                })
         }))
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
@@ -372,7 +379,12 @@ fn parse_ts(s: &str) -> DateTime<Utc> {
 pub const CREDENTIAL_SERVICE: &str = "com.descent.desktop";
 
 fn credential_target(provider: ProviderId) -> String {
-    format!("api-key:{}", serde_json::to_string(&provider).unwrap_or_default().trim_matches('"'))
+    format!(
+        "api-key:{}",
+        serde_json::to_string(&provider)
+            .unwrap_or_default()
+            .trim_matches('"')
+    )
 }
 
 /// Abstraction so tests can substitute an in-memory credential store.
@@ -473,7 +485,9 @@ mod tests {
         assert_eq!(cfg.provider, ProviderId::Groq);
         let conv = store.create_conversation("Hello").unwrap();
         store.add_message(&conv.id, "user", "hi").unwrap();
-        store.add_message(&conv.id, "assistant", "Hello Naaz").unwrap();
+        store
+            .add_message(&conv.id, "assistant", "Hello Naaz")
+            .unwrap();
         assert_eq!(store.list_messages(&conv.id).unwrap().len(), 2);
         assert_eq!(store.list_conversations().unwrap().len(), 1);
     }

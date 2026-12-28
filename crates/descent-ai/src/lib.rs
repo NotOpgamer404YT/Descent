@@ -47,7 +47,10 @@ impl ProviderSettings {
                 .clone()
                 .filter(|e| !e.trim().is_empty())
                 .unwrap_or_else(|| {
-                    self.provider.default_endpoint().unwrap_or_default().to_string()
+                    self.provider
+                        .default_endpoint()
+                        .unwrap_or_default()
+                        .to_string()
                 })
                 .trim_end_matches('/')
                 .to_string()),
@@ -204,7 +207,8 @@ impl AiClient {
             }
             _ => {
                 // OpenAI, Groq and every OpenAI-compatible custom endpoint.
-                let mut messages = vec![serde_json::json!({"role":"system","content":system_prompt})];
+                let mut messages =
+                    vec![serde_json::json!({"role":"system","content":system_prompt})];
                 messages.extend(
                     history
                         .iter()
@@ -225,11 +229,10 @@ impl AiClient {
             return Err(Self::map_status(status, body));
         }
         let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
-        extract_text(settings.provider, &v)
-            .ok_or_else(|| AiError::Provider {
-                status: 200,
-                message: "Provider returned an unexpected response shape.".into(),
-            })
+        extract_text(settings.provider, &v).ok_or_else(|| AiError::Provider {
+            status: 200,
+            message: "Provider returned an unexpected response shape.".into(),
+        })
     }
 }
 
@@ -276,7 +279,10 @@ mod tests {
 
     #[test]
     fn defaults_and_custom_endpoint_validation() {
-        assert_eq!(settings(ProviderId::Openai).effective_model(), "gpt-4o-mini");
+        assert_eq!(
+            settings(ProviderId::Openai).effective_model(),
+            "gpt-4o-mini"
+        );
         assert_eq!(
             settings(ProviderId::Openai).base_url().unwrap(),
             "https://api.openai.com/v1"
@@ -306,7 +312,10 @@ mod tests {
         let v = serde_json::json!({"choices":[{"message":{"content":"hi"}}]});
         assert_eq!(extract_text(ProviderId::Openai, &v).as_deref(), Some("hi"));
         let v = serde_json::json!({"content":[{"text":"a"},{"text":"b"}]});
-        assert_eq!(extract_text(ProviderId::Anthropic, &v).as_deref(), Some("ab"));
+        assert_eq!(
+            extract_text(ProviderId::Anthropic, &v).as_deref(),
+            Some("ab")
+        );
         let v = serde_json::json!({"candidates":[{"content":{"parts":[{"text":"hey"}]}}]});
         assert_eq!(extract_text(ProviderId::Gemini, &v).as_deref(), Some("hey"));
     }
