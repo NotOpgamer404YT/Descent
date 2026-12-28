@@ -12,7 +12,9 @@ thiserror.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
-keyring = "3"
+# keyring 3 has NO default backend: without these features it silently falls
+# back to an in-memory mock and credentials would not persist at all.
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 
 [dev-dependencies]
 tempfile = "3"
