@@ -46,12 +46,14 @@ jobs:
           npm run test
           npm run build
 
-      - name: Rust fmt / clippy / tests
-        shell: pwsh
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+      - name: Rust fmt check
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace
 
       # Tauri's Windows prerequisites (MSVC + WebView2) are present on
       # windows-latest; NSIS is installed by the Tauri bundler action step.
