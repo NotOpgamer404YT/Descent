@@ -1,0 +1,97 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build Descent for Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Frontend typecheck, tests and production build
+        working-directory: apps/desktop
+        run: |
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Rust fmt / clippy / tests
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      # Tauri's Windows prerequisites (MSVC + WebView2) are present on
+      # windows-latest; NSIS is installed by the Tauri bundler action step.
+      - name: Build Tauri app and Windows bundles (NSIS + MSI)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          # On version tags, publish a GitHub Release with the installers.
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('Descent {0}', github.ref_name) || '' }}
+          releaseBody: "Descent for Windows 10/11 (x86_64). Download the NSIS .exe installer below. No Descent account or backend is required — bring your own AI API key."
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc
+
+      - name: Generate SHA256 checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $bundle = "target/x86_64-pc-windows-msvc/release/bundle"
+          Get-ChildItem -Recurse $bundle -Include *.exe,*.msi | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            "$hash  $($_.Name)" | Out-File -Append -Encoding ascii "$bundle/SHA256SUMS.txt"
+          }
+          Get-Content "$bundle/SHA256SUMS.txt"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: descent-windows-x86_64
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            target/x86_64-pc-windows-msvc/release/bundle/SHA256SUMS.txt
+
+      - name: Attach checksums to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: target/x86_64-pc-windows-msvc/release/bundle/SHA256SUMS.txt
