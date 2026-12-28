@@ -1,0 +1,66 @@
+# Descent
+
+**Your computer. Your AI. Your control.**
+
+Descent is an open-source AI desktop agent for Windows 10/11 (x86_64), built with Rust, Tauri 2, React, TypeScript and Microsoft Fluent UI.
+
+Descent is a **standalone application**. There is no Descent backend, hosted database, account, VPS, subscription server or API proxy. You bring your own AI API key, Descent talks directly from your PC to the provider you choose, and everything personal stays on your machine.
+
+## Download & install
+
+1. Go to [GitHub Releases](../../releases) and download the NSIS installer (`Descent_*_x64-setup.exe`).
+2. Run it (no internet connection is needed to install; internet is only needed for cloud AI requests).
+3. Launch Descent from the Start Menu and complete the first-run setup.
+
+## First-run setup
+
+1. **Welcome** — what Descent does and doesn't do.
+2. **Your name** — what Descent should call you (stored locally, used to personalise AI replies).
+3. **AI provider** — OpenAI, Google Gemini, Anthropic, Groq, or a custom OpenAI-compatible endpoint.
+4. **API key** — verified with a real request to your provider, then stored in **Windows Credential Manager** (never in plain text, never shown again).
+5. **Finish** — review and launch.
+
+You may skip AI configuration; the app then clearly shows that AI features are unavailable until you add a key in Settings.
+
+## Security model
+
+- API keys live only in the OS credential manager, are retrieved only by Rust, and are never exposed to the React frontend or logged.
+- Profile, settings, conversations and activity live in a local SQLite database (`%APPDATA%\com.descent.desktop\descent.db`).
+- No telemetry, no mandatory external services. See [SECURITY.md](SECURITY.md).
+
+## Development
+
+Prerequisites (Windows): Rust stable (MSVC), Node.js 20, WebView2.
+
+```sh
+cd apps/desktop
+npm install
+npm run tauri dev      # develop
+npm run tauri build    # produce NSIS/MSI installers under target/release/bundle
+```
+
+Checks: `cargo fmt --check`, `cargo clippy --workspace`, `cargo test --workspace`, `npm run typecheck`, `npm run test`, `npm run build`.
+
+## Repository layout
+
+```
+apps/desktop/          React + TypeScript frontend and the Tauri 2 application
+  src/                 Pages, setup wizard, API bridge
+  src-tauri/           Rust commands, Tauri config, capabilities, icons
+crates/
+  descent-core/        Domain types, username/endpoint/key validation, profile context
+  descent-storage/     SQLite migrations/storage + OS credential-manager access
+  descent-ai/          Provider abstraction (OpenAI, Gemini, Anthropic, Groq, custom)
+docs/                  Architecture and development notes
+.github/workflows/     Windows build & release pipeline
+```
+
+`descent-permissions` / `descent-tools` will be introduced when computer-control features land (a later phase); they are intentionally not empty placeholders today.
+
+## Status
+
+Phase 0 (foundation): desktop app, first-run wizard, secure credential storage, local SQLite, provider connectivity and chat, Windows installer pipeline. Autonomous computer control, screen understanding, OCR, voice and plugins are **not** implemented yet — by design.
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
