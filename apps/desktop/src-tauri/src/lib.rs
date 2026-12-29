@@ -32,7 +32,7 @@ pub struct AppState {
     approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     app: Mutex<Option<tauri::AppHandle>>,
     voice: Mutex<VoiceController>,
-    recorder: Mutex<MicrophoneRecorder>,
+    recorder: RecorderHandle,
     speaker: Arc<NativeSpeaker>,
 }
 
@@ -419,6 +419,53 @@ fn save_setting(state: State<'_, AppState>, key: String, value: String) -> CmdRe
         .map_err(|_| "storage locked".to_string())?
         .set_setting(&key, &value)
         .map_err(|e| e.to_string())
+}
+
+
+/// The cpal stream is not Send, so the recorder lives on a dedicated audio
+/// thread; the app talks to it over a channel. All recording still only
+/// happens between explicit UI start/stop calls.
+pub struct RecorderHandle {
+    tx: std::sync::mpsc::Sender<RecorderMsg>,
+}
+
+enum RecorderMsg {
+    Start(std::sync::mpsc::Sender<Result<(), String>>),
+    Stop(std::sync::mpsc::Sender<Result<descent_voice::RecordedAudio, String>>),
+}
+
+impl RecorderHandle {
+    fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<RecorderMsg>();
+        std::thread::spawn(move || {
+            let mut recorder = MicrophoneRecorder::default();
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    RecorderMsg::Start(reply) => {
+                        let _ = reply.send(recorder.start().map_err(|e| e.to_string()));
+                    }
+                    RecorderMsg::Stop(reply) => {
+                        let _ = reply.send(recorder.stop().map_err(|e| e.to_string()));
+                    }
+                }
+            }
+        });
+        RecorderHandle { tx }
+    }
+    fn start(&self) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.tx
+            .send(RecorderMsg::Start(tx))
+            .map_err(|_| "audio thread unavailable".to_string())?;
+        rx.recv().map_err(|_| "audio thread unavailable".to_string())?
+    }
+    fn stop(&self) -> Result<descent_voice::RecordedAudio, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.tx
+            .send(RecorderMsg::Stop(tx))
+            .map_err(|_| "audio thread unavailable".to_string())?;
+        rx.recv().map_err(|_| "audio thread unavailable".to_string())?
+    }
 }
 
 // ---------------- Phase 1: provider snapshot ----------------
@@ -851,7 +898,7 @@ fn voice_start_listening(state: State<'_, AppState>) -> CmdResult<String> {
         .unwrap()
         .start_listening()
         .map_err(|e| e.to_string())?;
-    match state.recorder.lock().unwrap().start() {
+    match state.recorder.start() {
         Ok(()) => Ok("listening".into()),
         Err(e) => {
             state.voice.lock().unwrap().interrupt();
@@ -868,12 +915,7 @@ async fn voice_stop_and_transcribe(state: State<'_, AppState>) -> CmdResult<Stri
         .unwrap()
         .stop_listening()
         .map_err(|e| e.to_string())?;
-    let audio = state
-        .recorder
-        .lock()
-        .unwrap()
-        .stop()
-        .map_err(|e| e.to_string())?;
+    let audio = state.recorder.stop()?;
     let snap = provider_snapshot(&state)?;
     let text = state
         .ai
@@ -921,7 +963,7 @@ fn stop_speech(state: State<'_, AppState>) -> CmdResult<()> {
 fn set_microphone_muted(state: State<'_, AppState>, muted: bool) -> CmdResult<()> {
     state.voice.lock().unwrap().set_muted(muted);
     if muted {
-        let _ = state.recorder.lock().unwrap().stop();
+        let _ = state.recorder.stop();
     }
     Ok(())
 }
@@ -1032,7 +1074,7 @@ pub fn run() {
                 approvals: Arc::new(Mutex::new(HashMap::new())),
                 app: Mutex::new(Some(app.handle().clone())),
                 voice: Mutex::new(VoiceController::default()),
-                recorder: Mutex::new(MicrophoneRecorder::default()),
+                recorder: RecorderHandle::spawn(),
                 speaker: Arc::new(NativeSpeaker::default()),
             });
             Ok(())
