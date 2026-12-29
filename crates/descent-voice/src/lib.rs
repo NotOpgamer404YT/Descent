@@ -235,16 +235,9 @@ pub trait Speaker: Send + Sync {
 }
 
 /// Native speaker (SAPI on Windows via the `tts` crate).
+#[derive(Default)]
 pub struct NativeSpeaker {
     inner: Mutex<Option<tts::Tts>>,
-}
-
-impl Default for NativeSpeaker {
-    fn default() -> Self {
-        NativeSpeaker {
-            inner: Mutex::new(None),
-        }
-    }
 }
 
 impl NativeSpeaker {
