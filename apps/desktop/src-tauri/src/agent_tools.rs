@@ -479,7 +479,7 @@ impl Tool for ListFilesTool {
     }
 }
 
-pub struct InspectUiTool(pub Arc<Ctx>);
+pub struct InspectUiTool;
 #[async_trait::async_trait]
 impl Tool for InspectUiTool {
     fn name(&self) -> &'static str {
@@ -531,7 +531,7 @@ impl Tool for InspectUiTool {
     }
 }
 
-pub struct UiInvokeTool(pub Arc<Ctx>);
+pub struct UiInvokeTool;
 #[async_trait::async_trait]
 impl Tool for UiInvokeTool {
     fn name(&self) -> &'static str {
@@ -555,7 +555,7 @@ impl Tool for UiInvokeTool {
     }
 }
 
-pub struct UiSetValueTool(pub Arc<Ctx>);
+pub struct UiSetValueTool;
 #[async_trait::async_trait]
 impl Tool for UiSetValueTool {
     fn name(&self) -> &'static str {
@@ -633,9 +633,9 @@ pub fn build_registry(ctx: Arc<Ctx>) -> descent_agent::ToolRegistry {
     r.register(Arc::new(PrepareMessageTool(ctx.clone())));
     r.register(Arc::new(SendPreparedMessageTool(ctx.clone())));
     r.register(Arc::new(ListFilesTool));
-    r.register(Arc::new(InspectUiTool(ctx.clone())));
-    r.register(Arc::new(UiInvokeTool(ctx.clone())));
-    r.register(Arc::new(UiSetValueTool(ctx.clone())));
+    r.register(Arc::new(InspectUiTool));
+    r.register(Arc::new(UiInvokeTool));
+    r.register(Arc::new(UiSetValueTool));
     r.register(Arc::new(OcrScreenTool(ctx)));
     r
 }
