@@ -796,11 +796,19 @@ async fn run_agent_instruction(
         let emit_app = app_handle.clone();
         rt.block_on(async move {
             let _ = executor
-                .run(&bg_store, &registry, &approver, &control, &mut task, plan, move |event| {
-                    if let Some(app) = &emit_app {
-                        let _ = app.emit("agent-event", &event);
-                    }
-                })
+                .run(
+                    &bg_store,
+                    &registry,
+                    &approver,
+                    &control,
+                    &mut task,
+                    plan,
+                    move |event| {
+                        if let Some(app) = &emit_app {
+                            let _ = app.emit("agent-event", &event);
+                        }
+                    },
+                )
                 .await;
         });
     });
