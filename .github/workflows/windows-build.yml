@@ -71,6 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set +e
           {
             echo "Clippy excerpt:"
             grep -B2 -A12 "^error" clippy-output.txt 2>/dev/null | head -120
