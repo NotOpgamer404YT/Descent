@@ -61,7 +61,9 @@ docs/                  Architecture and development notes
 
 Phase 0 (foundation): desktop app, first-run wizard, secure credential storage, local SQLite, provider connectivity and chat, Windows installer pipeline.
 
-Phase 1: streaming chat, agent planning/execution with a permission & approval engine, Windows mouse/keyboard/window control, consent-gated screen vision, push-to-talk voice input (Whisper-compatible) and native speech output, Tasks/Computer UI, floating assistant. See [docs/phase1.md](docs/phase1.md) for what is implemented vs. planned (OCR engine and deep UI-Automation tree inspection are interfaces/future work, not claimed features).
+Phase 1: streaming chat, agent planning/execution with a permission & approval engine, Windows mouse/keyboard/window control, consent-gated screen vision, push-to-talk voice input (Whisper-compatible) and native speech output, Tasks/Computer UI, floating assistant. See [docs/phase1.md](docs/phase1.md).
+
+**v0.3.0:** custom Descent logo; **local AI** — Ollama / LM Studio / llama.cpp including Alibaba **Qwen 2.5/3** (no API key, never silently falls back to cloud), unified model discovery/switching; real Windows **UI Automation** tree inspection & control; real on-device **OCR** (Windows.Media.Ocr); browser detection; multi-monitor capture; task recovery (interrupted tasks are closed for review, never blindly resumed); design-system UI refresh. Local AI guide: [docs/local-ai.md](docs/local-ai.md) · Troubleshooting: [docs/troubleshooting.md](docs/troubleshooting.md)
 
 ## License
 

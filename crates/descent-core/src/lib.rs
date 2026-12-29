@@ -47,10 +47,18 @@ pub fn validate_api_key(raw: &str) -> Result<String, ValidationError> {
 
 pub fn validate_endpoint(raw: &str) -> Result<String, ValidationError> {
     let ep = raw.trim().trim_end_matches('/');
-    if !(ep.starts_with("https://")
-        || ep.starts_with("http://localhost")
-        || ep.starts_with("http://127.0.0.1"))
-    {
+    let is_loopback_or_lan_http = ep.starts_with("http://localhost")
+        || ep.starts_with("http://127.0.0.1")
+        || ep.starts_with("http://192.168.")
+        || ep.starts_with("http://10.")
+        || (ep.starts_with("http://172.")
+            && ep
+                .split('.')
+                .nth(1)
+                .and_then(|o| o.parse::<u8>().ok())
+                .map(|o| (16..=31).contains(&o))
+                .unwrap_or(false));
+    if !(ep.starts_with("https://") || is_loopback_or_lan_http) {
         return Err(ValidationError::InvalidEndpoint);
     }
     Ok(ep.to_string())
@@ -64,6 +72,11 @@ pub enum ProviderId {
     Anthropic,
     Groq,
     Custom,
+    Ollama,
+    #[serde(rename = "lmstudio")]
+    LmStudio,
+    #[serde(rename = "llamacpp")]
+    LlamaCpp,
 }
 
 impl ProviderId {
@@ -74,7 +87,22 @@ impl ProviderId {
             ProviderId::Anthropic => "Anthropic",
             ProviderId::Groq => "Groq",
             ProviderId::Custom => "Custom (OpenAI-compatible)",
+            ProviderId::Ollama => "Ollama (local)",
+            ProviderId::LmStudio => "LM Studio (local)",
+            ProviderId::LlamaCpp => "llama.cpp (local)",
         }
+    }
+    /// Local runtimes run on the user's own machine: no cloud API key,
+    /// no data leaves the PC, and Descent must never silently fall back
+    /// from one of these to a cloud provider.
+    pub fn is_local(&self) -> bool {
+        matches!(
+            self,
+            ProviderId::Ollama | ProviderId::LmStudio | ProviderId::LlamaCpp
+        )
+    }
+    pub fn requires_api_key(&self) -> bool {
+        !self.is_local()
     }
     pub fn default_model(&self) -> &'static str {
         match self {
@@ -83,6 +111,9 @@ impl ProviderId {
             ProviderId::Anthropic => "claude-3-5-haiku-latest",
             ProviderId::Groq => "llama-3.3-70b-versatile",
             ProviderId::Custom => "",
+            ProviderId::Ollama => "Qwen2.5:7b",
+            ProviderId::LmStudio => "Qwen2.5-7b-instruct",
+            ProviderId::LlamaCpp => "",
         }
     }
     pub fn default_endpoint(&self) -> Option<&'static str> {
@@ -92,6 +123,9 @@ impl ProviderId {
             ProviderId::Anthropic => Some("https://api.anthropic.com/v1"),
             ProviderId::Groq => Some("https://api.groq.com/openai/v1"),
             ProviderId::Custom => None,
+            ProviderId::Ollama => Some("http://localhost:11434/v1"),
+            ProviderId::LmStudio => Some("http://localhost:1234/v1"),
+            ProviderId::LlamaCpp => Some("http://localhost:8080/v1"),
         }
     }
 }

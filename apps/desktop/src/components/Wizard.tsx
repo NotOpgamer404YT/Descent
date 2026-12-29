@@ -3,6 +3,7 @@ import { Button, Field, Input, Radio, RadioGroup, Spinner, Text } from "@fluentu
 import { Eye16Regular, EyeOff16Regular, Key16Regular } from "@fluentui/react-icons";
 import { api, type ProviderId, type SetupState } from "../lib/api";
 import { PROVIDERS } from "../lib/providers";
+import logoUrl from "../assets/logo.png";
 import { validateApiKey, validateEndpoint, validateUsername } from "../lib/validation";
 
 type Step = 0 | 1 | 2 | 3 | 4;
@@ -22,15 +23,28 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
   const [finalState, setFinalState] = useState<SetupState | null>(null);
 
   const info = PROVIDERS.find((p) => p.id === provider)!;
+  const isLocal = info.local;
 
   function pickProvider(id: ProviderId) {
     setProvider(id); setTested(null); setError(null);
     const p = PROVIDERS.find((x) => x.id === id)!;
     setModel(p.defaultModel);
+    setEndpoint(p.defaultEndpoint ?? "");
   }
 
   async function testAndSave(): Promise<boolean> {
     setError(null);
+    if (isLocal) {
+      setBusy(true);
+      try {
+        const s = await api.saveProvider({
+          provider, model: model.trim(),
+          endpoint: endpoint.trim() ? endpoint.trim() : null, api_key: null,
+        });
+        setTested(`Connected to ${info.name} locally.`); setFinalState(s); return true;
+      } catch (e) { setError(`Could not reach ${info.name} at ${endpoint || info.defaultEndpoint}. Is the runtime running? ${String(e)}`); return false; }
+      finally { setBusy(false); }
+    }
     if (provider === "custom") {
       const e = validateEndpoint(endpoint); if (e) { setError(e); return false; }
       if (!model.trim()) { setError("Enter the model identifier exposed by your endpoint."); return false; }
@@ -67,6 +81,7 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
 
         {step === 0 && (
           <>
+            <img className="wizard-logo" src={logoUrl} alt="Descent logo" />
             <h2>Welcome to Descent</h2>
             <p className="lead">Your AI desktop assistant. Configured and controlled by you.</p>
             <p className="lead">
@@ -111,12 +126,13 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
                 ))}
               </div>
             </RadioGroup>
-            {provider === "custom" && (
+            {(provider === "custom" || isLocal) && (
               <>
                 <label className="flabel">API endpoint</label>
-                <Input placeholder="https://example.com/v1" value={endpoint} onChange={(_, d) => setEndpoint(d.value)} style={{ width: "100%" }} />
+                <Input placeholder={info.defaultEndpoint ?? "https://example.com/v1"} value={endpoint} onChange={(_, d) => setEndpoint(d.value)} style={{ width: "100%" }} />
                 <label className="flabel">Model identifier</label>
-                <Input placeholder="e.g. llama3.1" value={model} onChange={(_, d) => setModel(d.value)} style={{ width: "100%" }} />
+                <Input placeholder={isLocal ? "e.g. Qwen2.5:7b" : "e.g. llama3.1"} value={model} onChange={(_, d) => setModel(d.value)} style={{ width: "100%" }} />
+                {isLocal && <p className="muted">Make sure {info.name.split(" ")[0]} is running first. You can discover and switch models later on the Models page — Descent never downloads models for you.</p>}
               </>
             )}
             <div className="wiz-actions">
@@ -139,6 +155,9 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
                 <Input value={model} onChange={(_, d) => setModel(d.value)} style={{ width: "100%" }} placeholder={info.defaultModel} />
               </>
             )}
+            {isLocal ? (
+              <p className="lead">No API key is needed — {info.name} runs on this PC and nothing is sent to the cloud. Click <b>Test &amp; Continue</b> and Descent will check the runtime at <code>{endpoint || info.defaultEndpoint}</code> with model <code>{model}</code>.</p>
+            ) : (<>
             <label className="flabel">API key</label>
             <Input type={showKey ? "text" : "password"} placeholder="Paste your API key" value={apiKey}
               onChange={(_, d) => { setApiKey(d.value); setTested(null); }} style={{ width: "100%" }}
@@ -147,6 +166,7 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
                 <Button appearance="transparent" size="small" icon={showKey ? <EyeOff16Regular /> : <Eye16Regular />}
                   onClick={() => setShowKey(!showKey)}>{showKey ? "Hide" : "Show"}</Button>
               } />
+            </>)}
             {tested && <Text className="success">✓ {tested}</Text>}
             {error && <Text className="error">{error}</Text>}
             {skipAi && <Text className="error">AI features will remain unavailable until you configure a provider in Settings.</Text>}
@@ -154,7 +174,7 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
               <Button onClick={() => setStep(2)}>Back</Button>
               <span style={{ display: "flex", gap: 8 }}>
                 <Button disabled={busy} onClick={() => { setSkipAi(true); void finish(true); }}>Skip AI setup</Button>
-                <Button appearance="primary" size="large" disabled={busy || !apiKey}
+                <Button appearance="primary" size="large" disabled={busy || (!isLocal && !apiKey)}
                   onClick={async () => { const ok = await testAndSave(); if (ok) await finish(false, true); }}>
                   {busy ? <Spinner size="tiny" /> : "Test & Continue"}
                 </Button>
@@ -170,7 +190,7 @@ export default function Wizard({ initial, onDone }: { initial: SetupState; onDon
             <div className="summary-row"><span className="muted">Name</span><b>{finalState?.username || username.trim()}</b></div>
             <div className="summary-row"><span className="muted">AI provider</span><b>{skipAi ? "Not configured" : info.name}</b></div>
             <div className="summary-row"><span className="muted">Configuration</span>
-              {skipAi ? <span className="pill warn">AI not configured — add a key in Settings</span> : <span className="pill">Connected &amp; key stored securely</span>}
+              {skipAi ? <span className="pill warn">AI not configured — set it up in Models/Settings</span> : <span className="pill">{isLocal ? "Connected locally — no key needed" : "Connected & key stored securely"}</span>}
             </div>
             <div className="wiz-actions"><span />
               <Button appearance="primary" size="large" onClick={() => finalState && onDone(finalState)}>Launch Descent</Button>

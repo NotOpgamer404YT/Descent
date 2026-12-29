@@ -2,6 +2,8 @@
 //! Every public method is a single, bounded, verifiable action — the agent
 //! and permission layers decide *whether* it may run.
 
+pub mod uia;
+
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use thiserror::Error;
@@ -25,6 +27,8 @@ pub struct WindowInfo {
     pub id: i64,
     pub title: String,
     pub process_id: u32,
+    #[serde(default)]
+    pub process_name: String,
     pub is_active: bool,
 }
 
@@ -61,6 +65,8 @@ pub trait ComputerControl: Send + Sync {
     fn press_keys(&self, keys: &[String]) -> Result<()>;
     /// PNG bytes of the primary monitor.
     fn capture_primary_png(&self) -> Result<Vec<u8>>;
+    /// PNG bytes of the monitor at `index` (0 = first/primary).
+    fn capture_monitor_png(&self, index: usize) -> Result<Vec<u8>>;
     fn launch_application(&self, executable: &str, args: &[String]) -> Result<u32>;
     fn focus_window(&self, id: i64) -> Result<()>;
     fn close_window(&self, id: i64) -> Result<()>;
@@ -233,11 +239,17 @@ mod platform {
             Ok(())
         }
         fn capture_primary_png(&self) -> Result<Vec<u8>> {
+            self.capture_monitor_png(0)
+        }
+        fn capture_monitor_png(&self, index: usize) -> Result<Vec<u8>> {
             let monitors = xcap::Monitor::all()
                 .map_err(|e| AutomationError::Platform(format!("capture: {e}")))?;
-            let monitor = monitors
-                .first()
-                .ok_or_else(|| AutomationError::Platform("No monitor found.".into()))?;
+            let monitor = monitors.get(index).ok_or_else(|| {
+                AutomationError::Platform(format!(
+                    "Monitor {index} not found ({} connected).",
+                    monitors.len()
+                ))
+            })?;
             let img = monitor
                 .capture_image()
                 .map_err(|e| AutomationError::Platform(format!("capture: {e}")))?;
@@ -288,6 +300,35 @@ mod platform {
         }
     }
 
+    fn process_name(pid: u32) -> String {
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return String::new();
+        }
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return String::new();
+            };
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_FORMAT(0),
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            if ok.is_err() {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string()
+        }
+    }
+
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let ctx = &mut *(lparam.0 as *mut (Vec<WindowInfo>, i64));
         if IsWindowVisible(hwnd).as_bool() {
@@ -302,6 +343,7 @@ mod platform {
                     id,
                     title,
                     process_id: pid,
+                    process_name: process_name(pid),
                     is_active: id == ctx.1,
                 });
             }
@@ -388,6 +430,9 @@ impl ComputerControl for DesktopAutomation {
     fn capture_primary_png(&self) -> Result<Vec<u8>> {
         Err(AutomationError::Unsupported("capture".into()))
     }
+    fn capture_monitor_png(&self, _i: usize) -> Result<Vec<u8>> {
+        Err(AutomationError::Unsupported("capture".into()))
+    }
     fn launch_application(&self, _e: &str, _a: &[String]) -> Result<u32> {
         Err(AutomationError::Unsupported("launch".into()))
     }
@@ -462,6 +507,10 @@ impl ComputerControl for RecordingAutomation {
     }
     fn capture_primary_png(&self) -> Result<Vec<u8>> {
         self.record("capture".into());
+        Ok(vec![0x89, 0x50, 0x4E, 0x47])
+    }
+    fn capture_monitor_png(&self, index: usize) -> Result<Vec<u8>> {
+        self.record(format!("capture_monitor:{index}"));
         Ok(vec![0x89, 0x50, 0x4E, 0x47])
     }
     fn launch_application(&self, e: &str, args: &[String]) -> Result<u32> {

@@ -479,6 +479,92 @@ impl Tool for ListFilesTool {
     }
 }
 
+
+pub struct InspectUiTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for InspectUiTool {
+    fn name(&self) -> &'static str { "inspect_ui" }
+    fn description(&self) -> &'static str { "Read the active window's accessibility tree (control names, roles, states, positions). Prefer this over screenshots when it works. args: {}" }
+    fn capability(&self) -> Capability { Capability::ReadUi }
+    async fn execute(&self, _args: &serde_json::Value) -> ToolOutcome {
+        match tokio::task::spawn_blocking(|| descent_automation::uia::inspect_active_window(7, 150)).await {
+            Ok(Ok(elements)) => {
+                let lines: Vec<String> = elements.iter().filter(|e| !e.name.is_empty())
+                    .map(|e| format!("{}{} [{}] @{},{} {}x{} {}", "  ".repeat(e.depth), e.name, e.control_type, e.x, e.y, e.width, e.height,
+                        if e.patterns.is_empty() { String::new() } else { format!("({})", e.patterns.join(",")) }))
+                    .collect();
+                if lines.is_empty() {
+                    err("The active window exposes no named accessible elements. Use see_screen (vision) instead.")
+                } else {
+                    ok(lines.join("\n"), true)
+                }
+            }
+            Ok(Err(e)) => err(format!("UI Automation unavailable: {e}. Use see_screen (vision) as the fallback.")),
+            Err(e) => err(format!("UI Automation task failed: {e}")),
+        }
+    }
+}
+
+pub struct UiInvokeTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for UiInvokeTool {
+    fn name(&self) -> &'static str { "ui_invoke" }
+    fn description(&self) -> &'static str { "Invoke/toggle/select an accessible control by name fragment in the active window. args: {name: string}" }
+    fn capability(&self) -> Capability { Capability::Mouse }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let Some(name) = arg_str(args, "name") else { return err("Missing 'name'."); };
+        match tokio::task::spawn_blocking(move || descent_automation::uia::invoke(&name)).await {
+            Ok(Ok(msg)) => ok(msg, true),
+            Ok(Err(e)) => err(e.to_string()),
+            Err(e) => err(e.to_string()),
+        }
+    }
+}
+
+pub struct UiSetValueTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for UiSetValueTool {
+    fn name(&self) -> &'static str { "ui_set_text" }
+    fn description(&self) -> &'static str { "Set the text of an accessible text field by name fragment in the active window (verified by read-back where the app allows). args: {name: string, value: string}" }
+    fn capability(&self) -> Capability { Capability::Keyboard }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let (Some(name), Some(value)) = (arg_str(args, "name"), arg_str(args, "value")) else {
+            return err("Provide 'name' and 'value'.");
+        };
+        match tokio::task::spawn_blocking(move || descent_automation::uia::set_value(&name, &value)).await {
+            Ok(Ok(msg)) => ok(msg, true),
+            Ok(Err(e)) => err(e.to_string()),
+            Err(e) => err(e.to_string()),
+        }
+    }
+}
+
+pub struct OcrScreenTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for OcrScreenTool {
+    fn name(&self) -> &'static str { "ocr_screen" }
+    fn description(&self) -> &'static str { "Extract visible text and coordinates from the screen using on-device Windows OCR. args: {}" }
+    fn capability(&self) -> Capability { Capability::ReadUi }
+    async fn execute(&self, _args: &serde_json::Value) -> ToolOutcome {
+        let automation = self.0.automation.clone();
+        match tokio::task::spawn_blocking(move || {
+            let svc = descent_vision::VisionService::new(&*automation);
+            let now = chrono::Utc::now().timestamp();
+            let consent = ConsentGrant { approved_at_unix: now, scope: descent_vision::ConsentScope::TaskSession };
+            svc.ocr_primary(&consent, now)
+        }).await {
+            Ok(Ok(regions)) => {
+                let lines: Vec<String> = regions.iter()
+                    .map(|r| format!("[{},{} {}x{}] {}", r.x, r.y, r.width, r.height, r.text))
+                    .collect();
+                ok(lines.join("\n"), true)
+            }
+            Ok(Err(e)) => err(e.to_string()),
+            Err(e) => err(e.to_string()),
+        }
+    }
+}
+
 pub fn build_registry(ctx: Arc<Ctx>) -> descent_agent::ToolRegistry {
     let mut r = descent_agent::ToolRegistry::default();
     r.register(Arc::new(OpenApplicationTool(ctx.clone())));
@@ -493,5 +579,9 @@ pub fn build_registry(ctx: Arc<Ctx>) -> descent_agent::ToolRegistry {
     r.register(Arc::new(PrepareMessageTool(ctx.clone())));
     r.register(Arc::new(SendPreparedMessageTool(ctx)));
     r.register(Arc::new(ListFilesTool));
+    r.register(Arc::new(InspectUiTool(ctx.clone())));
+    r.register(Arc::new(UiInvokeTool(ctx.clone())));
+    r.register(Arc::new(UiSetValueTool(ctx.clone())));
+    r.register(Arc::new(OcrScreenTool(ctx)));
     r
 }

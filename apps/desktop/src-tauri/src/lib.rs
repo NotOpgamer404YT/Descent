@@ -14,7 +14,7 @@ mod agent_tools;
 use descent_agent::{Approver, Executor, RunControl, Task as AgentTask};
 use descent_automation::{ComputerControl, DesktopAutomation};
 use descent_permissions::{Category, CategoryMode, EmergencyStop, Policy};
-use descent_vision::base64_encode;
+use descent_vision::{base64_encode, OcrEngine};
 use descent_voice::{MicrophoneRecorder, NativeSpeaker, Speaker, VoiceController};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -71,6 +71,7 @@ pub struct SetupState {
     pub model: String,
     pub endpoint: Option<String>,
     pub has_api_key: bool,
+    pub is_local: bool,
     pub ai_configured: bool,
     pub ai_skipped: bool,
 }
@@ -89,6 +90,7 @@ fn setup_state(state: &AppState) -> CmdResult<SetupState> {
     let has_api_key = provider
         .map(|p| state.creds.has_api_key(p).unwrap_or(false))
         .unwrap_or(false);
+    let is_local = provider.map(|p| p.is_local()).unwrap_or(false);
     Ok(SetupState {
         setup_completed: profile.setup_completed,
         username: profile.username,
@@ -96,7 +98,8 @@ fn setup_state(state: &AppState) -> CmdResult<SetupState> {
         model,
         endpoint,
         has_api_key,
-        ai_configured: cfg.is_some() && has_api_key,
+        is_local,
+        ai_configured: cfg.is_some() && (has_api_key || is_local),
         ai_skipped: store.ai_was_skipped().unwrap_or(false),
     })
 }
@@ -152,9 +155,11 @@ async fn test_provider_connection(
 ) -> CmdResult<ConnectionTestResult> {
     let settings = provider_settings(&input)?;
     let key = match input.api_key {
-        Some(k) => validate_api_key(&k).map_err(|e| e.to_string())?,
+        Some(k) if !k.trim().is_empty() => validate_api_key(&k).map_err(|e| e.to_string())?,
+        // Local runtimes (Ollama/LM Studio/llama.cpp) need no key at all.
+        _ if input.provider.is_local() => String::new(),
         // Allow re-testing a previously saved key without re-typing it.
-        None => state
+        _ => state
             .creds
             .get_api_key(input.provider)
             .map_err(|e| e.to_string())?
@@ -476,11 +481,20 @@ fn provider_snapshot(state: &AppState) -> CmdResult<agent_tools::ProviderSnapsho
     let provider = s
         .provider
         .ok_or("No AI provider is configured. Open Settings to add one.")?;
-    let api_key = state
-        .creds
-        .get_api_key(provider)
-        .map_err(|e| e.to_string())?
-        .ok_or("No stored API key for the selected provider.")?;
+    let api_key = if provider.is_local() {
+        state
+            .creds
+            .get_api_key(provider)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    } else {
+        state
+            .creds
+            .get_api_key(provider)
+            .map_err(|e| e.to_string())?
+            .ok_or("No stored API key for the selected provider.")?
+    };
     Ok(agent_tools::ProviderSnapshot {
         settings: ProviderSettings {
             provider,
@@ -1004,6 +1018,206 @@ fn save_voice_preferences(
         .map_err(|e| e.to_string())
 }
 
+
+// ---------------- v0.3.0: local models, UIA, OCR, browsers ----------------
+
+#[tauri::command]
+async fn discover_models(
+    state: State<'_, AppState>,
+    provider: ProviderId,
+    endpoint: Option<String>,
+    model: Option<String>,
+) -> CmdResult<Vec<descent_ai::DiscoveredModel>> {
+    let key = if provider.is_local() {
+        String::new()
+    } else {
+        state
+            .creds
+            .get_api_key(provider)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default()
+    };
+    let settings = ProviderSettings {
+        provider,
+        model: model.unwrap_or_default(),
+        endpoint,
+    };
+    state
+        .ai
+        .discover_models(&settings, &key)
+        .await
+        .map_err(|e| format!(
+            "Could not reach {} at {}: {e}. For local runtimes, make sure the runtime is running (Descent never downloads models or starts runtimes for you).",
+            provider.display_name(),
+            settings.base_url().unwrap_or_default()
+        ))
+}
+
+#[tauri::command]
+async fn save_model_selection(
+    state: State<'_, AppState>,
+    input: ProviderInput,
+    vision_detected: bool,
+    tool_calling_detected: bool,
+) -> CmdResult<SetupState> {
+    let is_local = input.provider.is_local();
+    let model = input.model.clone();
+    let endpoint = input.endpoint.clone();
+    let provider_name = serde_json::to_string(&input.provider)
+        .unwrap_or_default()
+        .trim_matches('"')
+        .to_string();
+    let result = save_provider_config(state.clone(), input).await?;
+    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    store
+        .save_model_config(&descent_storage::ModelConfigRecord {
+            id: format!("{provider_name}:{model}"),
+            provider: provider_name,
+            model,
+            endpoint,
+            is_local,
+            vision_detected,
+            tool_calling_detected,
+            context_window: None,
+            is_default: true,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+#[tauri::command]
+fn list_model_configs(state: State<'_, AppState>) -> CmdResult<Vec<descent_storage::ModelConfigRecord>> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .list_model_configs()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_ui(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<descent_automation::uia::UiElementInfo>> {
+    let _ = &state;
+    tokio::task::spawn_blocking(|| {
+        descent_automation::uia::inspect_active_window(8, 300)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e: descent_automation::AutomationError| e.to_string())
+}
+
+#[tauri::command]
+async fn ui_invoke(name: String) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || descent_automation::uia::invoke(&name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e: descent_automation::AutomationError| e.to_string())
+}
+
+#[tauri::command]
+async fn ui_set_value(name: String, value: String) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || descent_automation::uia::set_value(&name, &value))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e: descent_automation::AutomationError| e.to_string())
+}
+
+#[tauri::command]
+async fn ui_read_value(name: String) -> CmdResult<String> {
+    tokio::task::spawn_blocking(move || descent_automation::uia::read_value(&name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e: descent_automation::AutomationError| e.to_string())
+}
+
+#[tauri::command]
+async fn ocr_screen(
+    state: State<'_, AppState>,
+    monitor: usize,
+) -> CmdResult<Vec<descent_vision::TextRegion>> {
+    let automation = state.automation.clone();
+    tokio::task::spawn_blocking(move || {
+        let svc = descent_vision::VisionService::new(&*automation);
+        let now = chrono::Utc::now().timestamp();
+        let consent = descent_vision::ConsentGrant::single(now);
+        let png = svc.capture_monitor(&consent, now, monitor)?;
+        descent_vision::WindowsOcrEngine.recognize(&png)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e: descent_vision::VisionError| e.to_string())
+}
+
+#[tauri::command]
+fn capture_monitor_preview(state: State<'_, AppState>, monitor: usize) -> CmdResult<String> {
+    let png = state
+        .automation
+        .capture_monitor_png(monitor)
+        .map_err(|e| e.to_string())?;
+    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+}
+
+#[derive(Debug, Serialize)]
+pub struct BrowserWindowInfo {
+    pub window: descent_automation::WindowInfo,
+    pub browser: String,
+    pub tab_title: String,
+    pub address_text: Option<String>,
+}
+
+#[tauri::command]
+async fn get_browser_info(state: State<'_, AppState>) -> CmdResult<Vec<BrowserWindowInfo>> {
+    let windows = state
+        .automation
+        .list_windows()
+        .map_err(|e| e.to_string())?;
+    let browsers = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"];
+    let mut out: Vec<BrowserWindowInfo> = windows
+        .into_iter()
+        .filter(|w| browsers.contains(&w.process_name.to_lowercase().as_str()))
+        .map(|w| BrowserWindowInfo {
+            tab_title: w.title.clone(),
+            browser: w.process_name.clone(),
+            window: w,
+            address_text: None,
+        })
+        .collect();
+    // For the active browser window, try the accessibility tree's address bar.
+    if out.iter().any(|b| b.window.is_active) {
+        if let Ok(addr) =
+            tokio::task::spawn_blocking(|| descent_automation::uia::read_value("Address"))
+                .await
+                .unwrap_or(Err(descent_automation::AutomationError::Platform(
+                    "join".into(),
+                )))
+        {
+            if let Some(b) = out.iter_mut().find(|b| b.window.is_active) {
+                b.address_text = Some(addr);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceStateView {
+    pub state: String,
+    pub muted: bool,
+    pub recording: bool,
+}
+
+#[tauri::command]
+fn get_voice_state(state: State<'_, AppState>) -> CmdResult<VoiceStateView> {
+    let vc = state.voice.lock().unwrap();
+    Ok(VoiceStateView {
+        state: format!("{:?}", vc.state()).to_lowercase(),
+        muted: vc.is_muted(),
+        recording: vc.state() == descent_voice::VoiceState::Listening,
+    })
+}
+
 // ---------------- Phase 1: floating assistant window ----------------
 
 #[tauri::command]
@@ -1054,6 +1268,16 @@ pub fn run() {
                 .expect("failed to resolve app data dir");
             let store =
                 Store::open(&data_dir.join("descent.db")).expect("failed to open Descent database");
+            // Close out tasks interrupted by a previous exit; they are never
+            // blindly resumed (see Store::recover_interrupted_tasks).
+            if let Ok(n) = store.recover_interrupted_tasks() {
+                if n > 0 {
+                    let _ = store.log_activity(
+                        "task_recovery",
+                        &format!("{n} interrupted task(s) closed on startup for review"),
+                    );
+                }
+            }
             let mut policy = Policy::default();
             if let Ok(rows) = store.get_permissions_json() {
                 for (cat, mode) in rows {
@@ -1127,7 +1351,18 @@ pub fn run() {
             get_voice_preferences,
             save_voice_preferences,
             toggle_floating_window,
-            show_main_window
+            show_main_window,
+            discover_models,
+            save_model_selection,
+            list_model_configs,
+            inspect_ui,
+            ui_invoke,
+            ui_set_value,
+            ui_read_value,
+            ocr_screen,
+            capture_monitor_preview,
+            get_browser_info,
+            get_voice_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running Descent");

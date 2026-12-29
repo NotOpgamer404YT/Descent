@@ -81,3 +81,29 @@ export async function sendMessageStream(
     onToken: channel,
   });
 }
+
+export interface DiscoveredModel { id: string; provider: string; local: boolean; context_window: number | null; vision_detected: boolean; tool_calling_detected: boolean; streaming: boolean; }
+export interface ModelConfigRecord { id: string; provider: string; model: string; endpoint: string | null; is_local: boolean; vision_detected: boolean; tool_calling_detected: boolean; context_window: number | null; is_default: boolean; }
+export interface UiElementInfo { name: string; control_type: string; class_name: string; automation_id: string; enabled: boolean; offscreen: boolean; x: number; y: number; width: number; height: number; depth: number; patterns: string[]; }
+export interface TextRegion { text: string; x: number; y: number; width: number; height: number; }
+export interface BrowserWindowInfo { window: WindowInfo; browser: string; tab_title: string; address_text: string | null; }
+
+export const localModels = {
+  discover: (provider: string, endpoint: string | null, model: string | null) =>
+    isTauri() ? invoke<DiscoveredModel[]>("discover_models", { provider, endpoint, model }) :
+      Promise.resolve([
+        { id: "Qwen2.5:7b", provider, local: true, context_window: null, vision_detected: false, tool_calling_detected: true, streaming: true },
+        { id: "Qwen2.5-vl:7b", provider, local: true, context_window: null, vision_detected: true, tool_calling_detected: true, streaming: true },
+      ] as DiscoveredModel[]),
+  saveSelection: (input: { provider: string; model: string; endpoint: string | null; api_key: string | null }, vision: boolean, tools: boolean) =>
+    call<unknown>("save_model_selection", { input, visionDetected: vision, toolCallingDetected: tools }),
+  listConfigs: () => call<ModelConfigRecord[]>("list_model_configs"),
+  inspectUi: () => call<UiElementInfo[]>("inspect_ui"),
+  uiInvoke: (name: string) => call<string>("ui_invoke", { name }),
+  uiSetValue: (name: string, value: string) => call<string>("ui_set_value", { name, value }),
+  uiReadValue: (name: string) => call<string>("ui_read_value", { name }),
+  ocrScreen: (monitor: number) => call<TextRegion[]>("ocr_screen", { monitor }),
+  captureMonitor: (monitor: number) => call<string>("capture_monitor_preview", { monitor }),
+  browserInfo: () => call<BrowserWindowInfo[]>("get_browser_info"),
+  voiceState: () => call<{ state: string; muted: boolean; recording: boolean }>("get_voice_state"),
+};

@@ -44,3 +44,30 @@ label.flabel { display: block; font-size: 12px; color: #9db0ca; margin: 14px 0 6
 .summary-row { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid #1c2a44; font-size: 14px; }
 .summary-row b { font-weight: 600; }
 .codeblock { background:#0b1220; border:1px solid #22334f; border-radius:8px; padding:10px; overflow:auto; font-size:12px; }
+/* ---- v0.3.0 design system (Fluent-inspired, dark) ---- */
+:root {
+  --surface: #0e1626; --surface-2: #101a2c; --surface-3: #152238;
+  --stroke: #22334f; --stroke-soft: #1c2a44;
+  --text: #f3f6fc; --text-dim: #9db0ca; --accent: #3b8cff; --accent-2: #2dd4bf;
+  --radius: 12px; --shadow: 0 8px 28px rgba(0,0,0,.35);
+}
+body { background: #0b1220; }
+.card { background: var(--surface-2); border: 1px solid var(--stroke-soft); border-radius: var(--radius); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: border-color .15s ease, transform .15s ease; }
+.card:hover { border-color: var(--stroke); }
+.main > .page { animation: pageIn .22s ease both; }
+@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.brand-logo { width: 38px; height: 38px; border-radius: 9px; }
+.wizard-logo { width: 84px; height: 84px; margin-bottom: 10px; }
+.loading-brand { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.loading-brand img { width: 96px; height: 96px; animation: pulseLogo 1.6s ease-in-out infinite; }
+@keyframes pulseLogo { 0%,100% { transform: scale(1); opacity: .85; } 50% { transform: scale(1.04); opacity: 1; } }
+.sidebar { background: var(--surface); backdrop-filter: blur(8px); }
+.nav-btn { border-radius: 8px; transition: background .15s ease; }
+.nav-btn:hover { background: var(--surface-3) !important; }
+.nav-btn:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.provider-card { text-align: left; cursor: pointer; font: inherit; color: var(--text); width: 100%; }
+.provider-card.sel { border-color: var(--accent) !important; background: #10262b !important; }
+.bubble.assistant { animation: pageIn .18s ease both; }
+.skeleton { border-radius: 8px; background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

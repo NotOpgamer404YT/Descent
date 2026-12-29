@@ -6,7 +6,9 @@ import {
 } from "@fluentui/react-icons";
 import { api, type SetupState } from "./lib/api";
 import Wizard from "./components/Wizard";
-import { AboutPage, HistoryPage, HomePage, ModelsPage, SettingsPage } from "./pages/Pages";
+import { AboutPage, HistoryPage, HomePage, SettingsPage } from "./pages/Pages";
+import ModelsPageV2 from "./pages/ModelsPageV2";
+import logoUrl from "./assets/logo.png";
 import { AssistantPageV2, ComputerPage, FloatingAssistant, TasksPage, VoicePermissionsSettings } from "./pages/Phase1Pages";
 
 type Page = "home" | "assistant" | "computer" | "tasks" | "history" | "settings" | "models" | "about";
@@ -41,13 +43,13 @@ export default function App() {
 
   return (
     <FluentProvider theme={webDarkTheme} style={{ height: "100%" }}>
-      {!state && !loadError && <div className="wizard-wrap"><Spinner label="Starting Descent…" /></div>}
+      {!state && !loadError && <div className="wizard-wrap"><div className="loading-brand"><img src={logoUrl} alt="Descent logo" /><Spinner label="Starting Descent…" /></div></div>}
       {loadError && <div className="wizard-wrap"><div className="wizard"><h2>Descent couldn't start</h2><p className="lead">{loadError}</p></div></div>}
       {state && !state.setup_completed && <Wizard initial={state} onDone={setState} />}
       {state && state.setup_completed && (
         <div className="app-shell">
           <aside className="sidebar">
-            <div className="brand"><div className="brand-mark">↓</div><div><h1>Descent</h1><p>{state.username ? `Signed in locally as ${state.username}` : "Local profile"}</p></div></div>
+            <div className="brand"><img className="brand-logo" src={logoUrl} alt="Descent logo" /><div><h1>Descent</h1><p>{state.username ? `Signed in locally as ${state.username}` : "Local profile"}</p></div></div>
             {NAV.map((n) => (
               <Button key={n.id} appearance="subtle" icon={n.icon}
                 className={`nav-btn ${page === n.id ? "active" : ""}`} onClick={() => setPage(n.id)}>
@@ -65,7 +67,7 @@ export default function App() {
             {page === "computer" && <ComputerPage />}
             {page === "tasks" && <TasksPage />}
             {page === "history" && <HistoryPage onOpen={() => setPage("history")} />}
-            {page === "models" && <ModelsPage state={state} onChange={setState} />}
+            {page === "models" && <ModelsPageV2 state={state} onChange={setState} />}
             {page === "settings" && (
               <div className="page"><h2>Settings</h2><p className="subtitle">Everything here is stored locally on this PC.</p>
                 <div className="grid">

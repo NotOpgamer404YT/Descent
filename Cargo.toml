@@ -5,7 +5,7 @@ members = ["crates/descent-core", "crates/descent-storage", "crates/descent-ai",
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "0.2.0"
+version = "0.3.0"
 rust-version = "1.77"
 
 [workspace.dependencies]

@@ -4,6 +4,9 @@
 //! over a `ConsentGrant` created from an explicit user action in the UI.
 //! Screenshots live in memory; nothing here writes them to disk.
 
+pub mod ocr_windows;
+pub use ocr_windows::WindowsOcrEngine;
+
 use descent_ai::{AiClient, ProviderSettings};
 use descent_automation::{ComputerControl, MonitorInfo};
 use serde::{Deserialize, Serialize};
@@ -135,6 +138,31 @@ impl<'a> VisionService<'a> {
             automation,
             ai: AiClient::new(),
         }
+    }
+
+    /// Capture one monitor by index (PNG bytes, in-memory only).
+    pub fn capture_monitor(
+        &self,
+        consent: &ConsentGrant,
+        now_unix: i64,
+        index: usize,
+    ) -> Result<Vec<u8>, VisionError> {
+        if !consent.is_fresh(now_unix) {
+            return Err(VisionError::ConsentRequired);
+        }
+        self.automation
+            .capture_monitor_png(index)
+            .map_err(|e| VisionError::Automation(e.to_string()))
+    }
+
+    /// Run the real OS OCR engine over the primary monitor's current pixels.
+    pub fn ocr_primary(
+        &self,
+        consent: &ConsentGrant,
+        now_unix: i64,
+    ) -> Result<Vec<TextRegion>, VisionError> {
+        let png = self.capture(consent, now_unix)?;
+        WindowsOcrEngine.recognize(&png)
     }
 
     /// Capture the primary monitor (PNG bytes, in-memory only).

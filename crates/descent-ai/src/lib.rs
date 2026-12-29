@@ -56,6 +56,11 @@ impl ProviderSettings {
                 .to_string()),
         }
     }
+    pub fn is_local(&self) -> bool {
+        self.provider.is_local()
+    }
+    /// Local runtimes treat the endpoint as authoritative (they are usually
+    /// user-configured ports), so endpoints are honoured for them as typed.
     pub fn effective_model(&self) -> String {
         if self.model.trim().is_empty() {
             self.provider.default_model().to_string()
@@ -113,15 +118,10 @@ impl AiClient {
         let base = settings.base_url()?;
         // Every supported provider exposes an authenticated models listing.
         let url = format!("{base}/models");
-        let mut req = self.http.get(&url);
-        req = match settings.provider {
-            ProviderId::Anthropic => req
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01"),
-            ProviderId::Gemini => req.header("x-goog-api-key", api_key),
-            _ => req.bearer_auth(api_key),
-        };
-        req.send().await.map_err(map_reqwest_err)
+        self.apply_auth(self.http.get(&url), settings, api_key)
+            .send()
+            .await
+            .map_err(map_reqwest_err)
     }
 
     /// Performs a real authenticated request against the provider.
@@ -131,7 +131,7 @@ impl AiClient {
         settings: &ProviderSettings,
         api_key: &str,
     ) -> Result<ConnectionTestResult, AiError> {
-        if api_key.trim().len() < descent_core::MIN_API_KEY_LEN {
+        if !settings.is_local() && api_key.trim().len() < descent_core::MIN_API_KEY_LEN {
             return Err(AiError::Config(
                 "API key looks too short to be valid.".into(),
             ));
@@ -214,9 +214,8 @@ impl AiClient {
                         .iter()
                         .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
                 );
-                self.http
-                    .post(format!("{base}/chat/completions"))
-                    .bearer_auth(api_key)
+                self
+                    .apply_auth(self.http.post(format!("{base}/chat/completions")), settings, api_key)
                     .json(&serde_json::json!({"model": model, "messages": messages}))
                     .send()
                     .await
@@ -337,8 +336,7 @@ impl AiClient {
                         {"text":prompt},
                         {"inline_data":{"mime_type":"image/png","data":image_base64_png}}]}]}))
                 .send().await.map_err(map_reqwest_err)?,
-            _ => self.http.post(format!("{base}/chat/completions"))
-                .bearer_auth(api_key)
+            _ => self.apply_auth(self.http.post(format!("{base}/chat/completions")), settings, api_key)
                 .json(&serde_json::json!({"model": model, "messages":[
                     {"role":"system","content":system_prompt},
                     {"role":"user","content":[
@@ -407,6 +405,141 @@ impl AiClient {
                 status: 200,
                 message: "Transcription response had no text.".into(),
             })
+    }
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub provider: ProviderId,
+    pub local: bool,
+    pub context_window: Option<u64>,
+    /// Heuristic from the model name/family — not every model reports real
+    /// capabilities, so these are labelled "detected" in the UI.
+    pub vision_detected: bool,
+    pub tool_calling_detected: bool,
+    pub streaming: bool,
+}
+
+pub fn capability_heuristics(model_id: &str) -> (bool, bool) {
+    let m = model_id.to_lowercase();
+    let vision = m.contains("vl")
+        || m.contains("vision")
+        || m.contains("llava")
+        || m.contains("moondream")
+        || m.contains("minicpm-v")
+        || m.contains("pixtral")
+        || m.contains("gpt-4o")
+        || m.contains("gemini")
+        || m.contains("claude");
+    let tools = m.contains("qwen")
+        || m.contains("llama-3.1")
+        || m.contains("llama-3.2")
+        || m.contains("llama-3.3")
+        || m.contains("llama3.1")
+        || m.contains("llama3.2")
+        || m.contains("llama3.3")
+        || m.contains("mistral")
+        || m.contains("command-r")
+        || m.contains("gpt-4")
+        || m.contains("gpt-5")
+        || m.contains("gemini")
+        || m.contains("claude");
+    (vision, tools)
+}
+
+impl AiClient {
+    fn apply_auth(&self, req: reqwest::RequestBuilder, settings: &ProviderSettings, api_key: &str) -> reqwest::RequestBuilder {
+        // Local runtimes need no key; sending an empty bearer header breaks
+        // some of them, so it is omitted entirely.
+        if api_key.trim().is_empty() && settings.is_local() {
+            return req;
+        }
+        match settings.provider {
+            ProviderId::Anthropic => req
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01"),
+            ProviderId::Gemini => req.header("x-goog-api-key", api_key),
+            _ => req.bearer_auth(api_key),
+        }
+    }
+
+    /// Discover models from the configured endpoint: the OpenAI-compatible
+    /// `/models` listing for every runtime, enriched with Ollama's native
+    /// `/api/tags` when the provider is Ollama.
+    pub async fn discover_models(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+    ) -> Result<Vec<DiscoveredModel>, AiError> {
+        let base = settings.base_url()?;
+        let resp = self
+            .apply_auth(self.http.get(format!("{base}/models")), settings, api_key)
+            .send()
+            .await
+            .map_err(map_reqwest_err)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Self::map_status(status, body));
+        }
+        let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
+        let mut models: Vec<DiscoveredModel> = v["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| {
+                let (vision_detected, tool_calling_detected) = capability_heuristics(&id);
+                DiscoveredModel {
+                    id,
+                    provider: settings.provider,
+                    local: settings.is_local(),
+                    context_window: None,
+                    vision_detected,
+                    tool_calling_detected,
+                    streaming: true,
+                }
+            })
+            .collect();
+
+        if settings.provider == ProviderId::Ollama {
+            // Ollama's native API reports family/context details.
+            let native = base.trim_end_matches("/v1");
+            if let Ok(resp) = self.http.get(format!("{native}/api/tags")).send().await {
+                if resp.status().is_success() {
+                    if let Ok(tags) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = tags["models"].as_array() {
+                            let known: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+                            for entry in arr {
+                                if let Some(name) = entry["name"].as_str() {
+                                    if !known.iter().any(|k| k == name) {
+                                        let (vision_detected, tool_calling_detected) =
+                                            capability_heuristics(name);
+                                        models.push(DiscoveredModel {
+                                            id: name.to_string(),
+                                            provider: settings.provider,
+                                            local: true,
+                                            context_window: None,
+                                            vision_detected,
+                                            tool_calling_detected,
+                                            streaming: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        models.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(models)
     }
 }
 
@@ -510,6 +643,30 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{}/v1", addr.port())
+    }
+
+    #[test]
+    fn local_providers_need_no_key_and_qwen_heuristics() {
+        let s = ProviderSettings { provider: ProviderId::Ollama, model: String::new(), endpoint: None };
+        assert!(s.is_local());
+        assert_eq!(s.effective_model(), "Qwen2.5:7b");
+        assert_eq!(s.base_url().unwrap(), "http://localhost:11434/v1");
+        let (vision, tools) = capability_heuristics("Qwen2.5-vl:7b");
+        assert!(vision && tools);
+        let (vision, tools) = capability_heuristics("Qwen2.5:7b");
+        assert!(!vision && tools);
+        let cloud = ProviderSettings { provider: ProviderId::Openai, model: String::new(), endpoint: None };
+        assert!(!cloud.is_local());
+    }
+
+    #[tokio::test]
+    async fn discover_models_against_mock_ollama() {
+        let url = mock_server("{\"data\":[{\"id\":\"Qwen2.5:7b\"},{\"id\":\"llama3.2:3b\"}]}", 200);
+        let s = ProviderSettings { provider: ProviderId::Ollama, model: String::new(), endpoint: Some(url) };
+        let models = AiClient::new().discover_models(&s, "").await.unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|m| m.local));
+        assert!(models.iter().find(|m| m.id == "Qwen2.5:7b").unwrap().tool_calling_detected);
     }
 
     #[tokio::test]

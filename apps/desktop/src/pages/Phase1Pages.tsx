@@ -4,7 +4,7 @@ import { Mic24Regular, MicOff24Regular, Stop24Regular, Play24Regular, Pause24Reg
 import { api, type Message, type SetupState } from "../lib/api";
 import { providerName } from "../lib/providers";
 import {
-  agent, onAgentEvent, sendMessageStream,
+  agent, localModels, onAgentEvent, sendMessageStream,
   type AgentEvent, type AgentTaskRecord, type ComputerInfo, type ToolExecutionRecord, type VoicePreferences,
 } from "../lib/phase1";
 
@@ -120,6 +120,7 @@ export function AssistantPageV2({ state }: { state: SetupState }) {
     <div className="page chat">
       <h2>Assistant</h2>
       <p className="subtitle">
+        <span className="pill" style={{ marginRight: 8 }}>{state.is_local ? `LOCAL · ${providerName(state.provider)} · ${state.model}` : `CLOUD · ${providerName(state.provider)} · ${state.model}`}</span>
         {mode === "agent" ? "Agent mode: Descent plans and performs actions on this PC, asking before anything consequential." : `Chat mode: streaming from ${providerName(state.provider)}.`}
         {listening && <span className="pill warn" style={{ marginLeft: 10 }}>● Listening… tap the mic again to stop</span>}
       </p>
@@ -155,6 +156,10 @@ export function ComputerPage() {
   const [question, setQuestion] = useState("What is on my screen? Note any dialogs or errors.");
   const [answer, setAnswer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [monitor, setMonitor] = useState(0);
+  const [ocrText, setOcrText] = useState<string | null>(null);
+  const [uiTree, setUiTree] = useState<string | null>(null);
+  const [browsers, setBrowsers] = useState<string | null>(null);
   const load = useCallback(() => { void agent.getComputerInfo().then(setInfo).catch((e) => setError(String(e))); }, []);
   useEffect(load, [load]);
   return (
@@ -180,10 +185,20 @@ export function ComputerPage() {
       <div className="card" style={{ marginTop: 14 }}>
         <b>Screen preview (explicit consent)</b>
         <p className="muted">Captured in memory only, never saved to disk. It is sent to your AI provider only if you ask a question below.</p>
-        <div style={{ display: "flex", gap: 8 }}>
-          <Button appearance="primary" onClick={() => void agent.captureScreenPreview().then(setPreview).catch((e) => setError(String(e)))}>Capture my screen now</Button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <span className="muted">Monitor:</span>
+          {(info?.monitors ?? []).map((m, i) => (
+            <Button key={m.name + i} appearance={monitor === i ? "primary" : "secondary"} size="small" onClick={() => setMonitor(i)}>{i + 1}. {m.width}×{m.height}</Button>
+          ))}
+          <Button appearance="primary" onClick={() => void localModels.captureMonitor(monitor).then(setPreview).catch((e) => setError(String(e)))}>Capture this screen now</Button>
           {preview && <Button onClick={() => setPreview("")}>Discard preview</Button>}
+          <Button onClick={() => void localModels.ocrScreen(monitor).then((r) => setOcrText(r.map((x) => `[${x.x},${x.y}] ${x.text}`).join("\n") || "No text recognised.")).catch((e) => setError(String(e)))}>Read screen text (on-device OCR)</Button>
+          <Button onClick={() => void localModels.inspectUi().then((els) => setUiTree(els.filter((e) => e.name).map((e) => `${"  ".repeat(e.depth)}${e.name} [${e.control_type}] @${e.x},${e.y}${e.patterns.length ? ` (${e.patterns.join(",")})` : ""}`).join("\n") || "No named accessible elements in the active window.")).catch((e) => setError(String(e)))}>Inspect active window (UI Automation)</Button>
+          <Button onClick={() => void localModels.browserInfo().then((b) => setBrowsers(b.length ? b.map((x) => `${x.browser}: ${x.tab_title}${x.address_text ? ` — ${x.address_text}` : ""}`).join("\n") : "No browser windows detected.")).catch((e) => setError(String(e)))}>Detect browsers</Button>
         </div>
+        {ocrText && <pre className="codeblock">{ocrText}</pre>}
+        {uiTree && <pre className="codeblock">{uiTree}</pre>}
+        {browsers && <pre className="codeblock">{browsers}</pre>}
         {preview && <img src={preview} alt="Screen preview you captured" style={{ width: "100%", marginTop: 12, borderRadius: 8 }} />}
         <label className="flabel">Ask about your screen</label>
         <Input value={question} onChange={(_, d) => setQuestion(d.value)} style={{ width: "100%" }} />
@@ -221,6 +236,11 @@ export function TasksPage() {
             <p className="muted">Started {new Date(t.created_at).toLocaleString()} · step {t.current_step + 1}</p>
             {t.result && <p className="muted">{t.result}</p>}
             {t.error && <Text className="error">{t.error}</Text>}
+            {["failed", "cancelled"].includes(t.status) && (
+              <div style={{ display: "flex", gap: 8 }}>
+                <Button size="small" onClick={() => void agent.runInstruction(t.instruction).then(load)}>Retry as a fresh task (re-plans, never blindly repeats steps)</Button>
+              </div>
+            )}
             {!["completed", "failed", "cancelled"].includes(t.status) && (
               <div style={{ display: "flex", gap: 8 }}>
                 <Button size="small" onClick={() => void agent.pauseTask(t.id).then(load)}>Pause</Button>
