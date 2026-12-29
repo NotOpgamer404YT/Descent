@@ -67,9 +67,9 @@ impl ProviderSettings {
                     // Gemini's base already carries its version segment.
                     ProviderId::Gemini => raw,
                     ProviderId::Anthropic => {
-                        if raw.ends_with("/v1") {
-                            raw
-                        } else if has_url_path(&raw) {
+                        // Anthropic serves versioned routes; a bare host
+                        // needs /v1 appended, anything with a path is kept.
+                        if has_url_path(&raw) {
                             raw
                         } else {
                             format!("{raw}/v1")
