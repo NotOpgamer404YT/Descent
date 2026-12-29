@@ -134,7 +134,7 @@ export function ModelsPage({ state, onChange }: { state: SetupState; onChange: (
   );
 }
 
-export function SettingsPage({ state, onChange }: { state: SetupState; onChange: (s: SetupState) => void }) {
+export function SettingsPage({ state, onChange, embedded = false }: { state: SetupState; onChange: (s: SetupState) => void; embedded?: boolean }) {
   const [username, setUsername] = useState(state.username);
   const [provider, setProvider] = useState<ProviderId>(state.provider ?? "openai");
   const [model, setModel] = useState(state.model || PROVIDERS[0].defaultModel);
@@ -171,7 +171,7 @@ export function SettingsPage({ state, onChange }: { state: SetupState; onChange:
   }
 
   return (
-    <div className="page"><h2>Settings</h2><p className="subtitle">Everything here is stored locally on this PC.</p>
+    <div className={embedded ? "" : "page"}>{!embedded && <><h2>Settings</h2><p className="subtitle">Everything here is stored locally on this PC.</p></>}
       <div className="grid">
         <div className="card">
           <b>Your name</b>

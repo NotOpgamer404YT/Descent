@@ -21,6 +21,13 @@ tauri-build = { version = "2", features = [] }
 descent-core = { path = "../../../crates/descent-core" }
 descent-storage = { path = "../../../crates/descent-storage" }
 descent-ai = { path = "../../../crates/descent-ai" }
+descent-permissions = { path = "../../../crates/descent-permissions" }
+descent-automation = { path = "../../../crates/descent-automation" }
+descent-vision = { path = "../../../crates/descent-vision" }
+descent-voice = { path = "../../../crates/descent-voice" }
+descent-agent = { path = "../../../crates/descent-agent" }
+async-trait = "0.1"
+open = "5"
 tauri = { version = "2", features = [] }
 serde.workspace = true
 serde_json.workspace = true

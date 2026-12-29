@@ -236,6 +236,152 @@ impl AiClient {
     }
 }
 
+
+impl AiClient {
+    /// Streaming chat. OpenAI-compatible providers stream real SSE tokens;
+    /// Anthropic/Gemini fall back to one chunk (still delivered via on_token).
+    pub async fn chat_stream(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+        system_prompt: &str,
+        history: &[ChatMessage],
+        on_token: &mut (dyn FnMut(String) + Send),
+    ) -> Result<String, AiError> {
+        if matches!(settings.provider, ProviderId::Anthropic | ProviderId::Gemini) {
+            let full = self.chat(settings, api_key, system_prompt, history).await?;
+            on_token(full.clone());
+            return Ok(full);
+        }
+        use futures_util::StreamExt;
+        let base = settings.base_url()?;
+        let model = settings.effective_model();
+        let mut messages = vec![serde_json::json!({"role":"system","content":system_prompt})];
+        messages.extend(history.iter().map(|m| serde_json::json!({"role": m.role, "content": m.content})));
+        let resp = self.http.post(format!("{base}/chat/completions"))
+            .bearer_auth(api_key)
+            .json(&serde_json::json!({"model": model, "messages": messages, "stream": true}))
+            .send().await.map_err(map_reqwest_err)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Self::map_status(status, body));
+        }
+        let mut stream = resp.bytes_stream();
+        let mut full = String::new();
+        let mut buffer = String::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(map_reqwest_err)?;
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(idx) = buffer.find('\n') {
+                let line = buffer[..idx].trim().to_string();
+                buffer.drain(..=idx);
+                if let Some(data) = line.strip_prefix("data:") {
+                    let data = data.trim();
+                    if data == "[DONE]" { continue; }
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+                        if let Some(tok) = v["choices"][0]["delta"]["content"].as_str() {
+                            full.push_str(tok);
+                            on_token(tok.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if full.is_empty() {
+            return Err(AiError::Provider { status: 200, message: "Provider returned an empty stream.".into() });
+        }
+        Ok(full)
+    }
+
+    /// Vision: send one screenshot (base64 PNG) plus a prompt. Screenshots are
+    /// only sent when the caller (UI/agent) explicitly requests this.
+    pub async fn chat_with_image(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+        system_prompt: &str,
+        prompt: &str,
+        image_base64_png: &str,
+    ) -> Result<String, AiError> {
+        let base = settings.base_url()?;
+        let model = settings.effective_model();
+        let resp = match settings.provider {
+            ProviderId::Anthropic => self.http.post(format!("{base}/messages"))
+                .header("x-api-key", api_key).header("anthropic-version", "2023-06-01")
+                .json(&serde_json::json!({"model": model, "max_tokens": 1024, "system": system_prompt,
+                    "messages": [{"role":"user","content":[
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data":image_base64_png}},
+                        {"type":"text","text":prompt}]}]}))
+                .send().await.map_err(map_reqwest_err)?,
+            ProviderId::Gemini => self.http.post(format!("{base}/models/{model}:generateContent"))
+                .header("x-goog-api-key", api_key)
+                .json(&serde_json::json!({
+                    "systemInstruction": {"parts":[{"text":system_prompt}]},
+                    "contents":[{"role":"user","parts":[
+                        {"text":prompt},
+                        {"inline_data":{"mime_type":"image/png","data":image_base64_png}}]}]}))
+                .send().await.map_err(map_reqwest_err)?,
+            _ => self.http.post(format!("{base}/chat/completions"))
+                .bearer_auth(api_key)
+                .json(&serde_json::json!({"model": model, "messages":[
+                    {"role":"system","content":system_prompt},
+                    {"role":"user","content":[
+                        {"type":"text","text":prompt},
+                        {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{image_base64_png}")}}]}]}))
+                .send().await.map_err(map_reqwest_err)?,
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Self::map_status(status, body));
+        }
+        let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
+        extract_text(settings.provider, &v).ok_or_else(|| AiError::Provider {
+            status: 200, message: "Provider returned an unexpected vision response.".into(),
+        })
+    }
+
+    /// Speech-to-text via a Whisper-compatible endpoint (OpenAI, Groq, custom).
+    pub async fn transcribe_audio(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+        wav_bytes: Vec<u8>,
+    ) -> Result<String, AiError> {
+        if matches!(settings.provider, ProviderId::Anthropic | ProviderId::Gemini) {
+            return Err(AiError::Config(format!(
+                "{} does not offer a Whisper-compatible transcription endpoint in Descent yet. Configure OpenAI, Groq or a custom endpoint for voice input.",
+                settings.provider.display_name()
+            )));
+        }
+        let base = settings.base_url()?;
+        let model = match settings.provider {
+            ProviderId::Groq => "whisper-large-v3-turbo",
+            _ => "whisper-1",
+        };
+        let part = reqwest::multipart::Part::bytes(wav_bytes)
+            .file_name("descent-voice.wav")
+            .mime_str("audio/wav")
+            .map_err(|e| AiError::Network(e.to_string()))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("model", model.to_string());
+        let resp = self.http.post(format!("{base}/audio/transcriptions"))
+            .bearer_auth(api_key).multipart(form)
+            .send().await.map_err(map_reqwest_err)?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(Self::map_status(status, body));
+        }
+        let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
+        v["text"].as_str().map(|s| s.to_string()).ok_or_else(|| AiError::Provider {
+            status: 200, message: "Transcription response had no text.".into(),
+        })
+    }
+}
+
 fn extract_text(provider: ProviderId, v: &serde_json::Value) -> Option<String> {
     match provider {
         ProviderId::Anthropic => v["content"]

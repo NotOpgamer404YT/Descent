@@ -9,14 +9,59 @@ use descent_storage::{
     ActivityEntry, Conversation, CredentialStore, KeyringCredentialStore, Message, ProviderConfig,
     Store,
 };
+mod agent_tools;
+
+use descent_agent::{AgentEvent, Approver, Executor, RunControl, Task as AgentTask};
+use descent_automation::{ComputerControl, DesktopAutomation};
+use descent_permissions::{Category, CategoryMode, EmergencyStop, Policy};
+use descent_vision::base64_encode;
+use descent_voice::{MicrophoneRecorder, NativeSpeaker, Speaker, VoiceController};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
-use tauri::State;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, State};
 
 pub struct AppState {
     store: Mutex<Store>,
     creds: KeyringCredentialStore,
     ai: AiClient,
+    automation: Arc<DesktopAutomation>,
+    policy: Mutex<Policy>,
+    emergency: EmergencyStop,
+    controls: Mutex<HashMap<String, RunControl>>,
+    approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    app: Mutex<Option<tauri::AppHandle>>,
+    voice: Mutex<VoiceController>,
+    recorder: Mutex<MicrophoneRecorder>,
+    speaker: Arc<NativeSpeaker>,
+}
+
+struct DesktopApprover {
+    approvals: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+#[async_trait::async_trait]
+impl Approver for DesktopApprover {
+    async fn request_approval(
+        &self,
+        task: &AgentTask,
+        _step: usize,
+        _reason: &str,
+        _args: &serde_json::Value,
+    ) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.approvals
+            .lock()
+            .unwrap()
+            .insert(task.id.clone(), tx);
+        // The executor has already emitted an ApprovalNeeded event; the UI
+        // answers via `resolve_approval`. Auto-deny after 5 minutes.
+        tokio::time::timeout(std::time::Duration::from_secs(300), rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(false)
+    }
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -379,6 +424,522 @@ fn save_setting(state: State<'_, AppState>, key: String, value: String) -> CmdRe
         .map_err(|e| e.to_string())
 }
 
+
+// ---------------- Phase 1: provider snapshot ----------------
+
+fn provider_snapshot(state: &AppState) -> CmdResult<agent_tools::ProviderSnapshot> {
+    let s = setup_state(state)?;
+    let provider = s
+        .provider
+        .ok_or("No AI provider is configured. Open Settings to add one.")?;
+    let api_key = state
+        .creds
+        .get_api_key(provider)
+        .map_err(|e| e.to_string())?
+        .ok_or("No stored API key for the selected provider.")?;
+    Ok(agent_tools::ProviderSnapshot {
+        settings: ProviderSettings {
+            provider,
+            model: s.model.clone(),
+            endpoint: s.endpoint.clone(),
+        },
+        api_key,
+        username: s.username.clone(),
+    })
+}
+
+// ---------------- Phase 1: streaming chat ----------------
+
+#[tauri::command]
+async fn send_message_stream(
+    state: State<'_, AppState>,
+    input: SendMessageInput,
+    on_token: tauri::ipc::Channel<String>,
+) -> CmdResult<SendMessageResult> {
+    if input.content.trim().is_empty() {
+        return Err("Message must not be empty.".into());
+    }
+    let snap = provider_snapshot(&state)?;
+    let system = format!(
+        "You are Descent, a helpful desktop AI assistant running locally on the user's Windows PC. The user's preferred name is {}. Address them by this name when natural.",
+        snap.username
+    );
+    let (conversation_id, history) = {
+        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let conv_id = match &input.conversation_id {
+            Some(id) => id.clone(),
+            None => store
+                .create_conversation(input.content.trim())
+                .map_err(|e| e.to_string())?
+                .id,
+        };
+        store
+            .add_message(&conv_id, "user", input.content.trim())
+            .map_err(|e| e.to_string())?;
+        let msgs = store.list_messages(&conv_id).map_err(|e| e.to_string())?;
+        (
+            conv_id,
+            msgs.iter()
+                .map(|m| ChatMessage { role: m.role.clone(), content: m.content.clone() })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let reply = state
+        .ai
+        .chat_stream(&snap.settings, &snap.api_key, &system, &history, &mut |tok| {
+            let _ = on_token.send(tok);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    store
+        .add_message(&conversation_id, "assistant", &reply)
+        .map_err(|e| e.to_string())?;
+    Ok(SendMessageResult { conversation_id, reply })
+}
+
+// ---------------- Phase 1: computer ----------------
+
+#[derive(Debug, Serialize)]
+pub struct ComputerInfo {
+    pub active_window: Option<descent_automation::WindowInfo>,
+    pub windows: Vec<descent_automation::WindowInfo>,
+    pub monitors: Vec<descent_automation::MonitorInfo>,
+    pub cursor: (i32, i32),
+    pub emergency_stopped: bool,
+}
+
+#[tauri::command]
+fn get_computer_info(state: State<'_, AppState>) -> CmdResult<ComputerInfo> {
+    Ok(ComputerInfo {
+        active_window: state.automation.active_window().map_err(|e| e.to_string())?,
+        windows: state.automation.list_windows().map_err(|e| e.to_string())?,
+        monitors: state.automation.monitors().map_err(|e| e.to_string())?,
+        cursor: state.automation.cursor_position().map_err(|e| e.to_string())?,
+        emergency_stopped: state.emergency.is_stopped(),
+    })
+}
+
+/// Explicit user action in the Computer page = consent for this one capture.
+/// Returns a data URL for preview; the PNG is not persisted anywhere.
+#[tauri::command]
+fn capture_screen_preview(state: State<'_, AppState>) -> CmdResult<String> {
+    let png = state
+        .automation
+        .capture_primary_png()
+        .map_err(|e| e.to_string())?;
+    {
+        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let _ = store.log_activity("screenshot", "User captured a screen preview");
+    }
+    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+}
+
+#[tauri::command]
+async fn ask_about_screen(
+    state: State<'_, AppState>,
+    question: String,
+) -> CmdResult<String> {
+    let snap = provider_snapshot(&state)?;
+    let svc = descent_vision::VisionService::new(&*state.automation);
+    let now = chrono::Utc::now().timestamp();
+    let consent = descent_vision::ConsentGrant::single(now);
+    svc.describe_screen(
+        &consent,
+        now,
+        &snap.settings,
+        &snap.api_key,
+        &snap.username,
+        &question,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+// ---------------- Phase 1: permissions ----------------
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PolicyView {
+    pub basic: String,
+    pub standard: String,
+    pub advanced: String,
+    pub emergency_stopped: bool,
+}
+
+fn mode_name(m: CategoryMode) -> String {
+    match m {
+        CategoryMode::Allow => "allow",
+        CategoryMode::Ask => "ask",
+        CategoryMode::Deny => "deny",
+    }
+    .to_string()
+}
+fn parse_mode(s: &str) -> CmdResult<CategoryMode> {
+    match s {
+        "allow" => Ok(CategoryMode::Allow),
+        "ask" => Ok(CategoryMode::Ask),
+        "deny" => Ok(CategoryMode::Deny),
+        _ => Err("Mode must be allow, ask or deny.".into()),
+    }
+}
+
+#[tauri::command]
+fn get_policy(state: State<'_, AppState>) -> CmdResult<PolicyView> {
+    let p = state.policy.lock().map_err(|_| "policy locked".to_string())?;
+    Ok(PolicyView {
+        basic: mode_name(p.mode_of(Category::Basic)),
+        standard: mode_name(p.mode_of(Category::Standard)),
+        advanced: mode_name(p.mode_of(Category::Advanced)),
+        emergency_stopped: state.emergency.is_stopped(),
+    })
+}
+
+#[tauri::command]
+fn set_policy_mode(
+    state: State<'_, AppState>,
+    category: String,
+    mode: String,
+) -> CmdResult<PolicyView> {
+    let cat = match category.as_str() {
+        "basic" => Category::Basic,
+        "standard" => Category::Standard,
+        "advanced" => Category::Advanced,
+        _ => return Err("Unknown permission category.".into()),
+    };
+    let m = parse_mode(&mode)?;
+    {
+        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        store
+            .set_permission_mode(&category, &mode)
+            .map_err(|e| e.to_string())?;
+    }
+    state
+        .policy
+        .lock()
+        .map_err(|_| "policy locked".to_string())?
+        .set_mode(cat, m);
+    get_policy(state)
+}
+
+// ---------------- Phase 1: agent tasks ----------------
+
+#[tauri::command]
+async fn run_agent_instruction(
+    state: State<'_, AppState>,
+    instruction: String,
+) -> CmdResult<descent_storage::AgentTaskRecord> {
+    if instruction.trim().is_empty() {
+        return Err("Instruction must not be empty.".into());
+    }
+    let mut task = AgentTask::new(instruction.trim());
+    {
+        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        store
+            .save_agent_task(&task.to_record())
+            .map_err(|e| e.to_string())?;
+    }
+    let record = task.to_record();
+    let task_id = task.id.clone();
+
+    // Plan: deterministic heuristic for simple "open X", else the model.
+    let plan = if let Some(p) = descent_agent::heuristic_plan(&instruction) {
+        p
+    } else {
+        let snap = provider_snapshot(&state)?;
+        let ctx = Arc::new(agent_tools::Ctx {
+            automation: state.automation.clone(),
+            provider: Some(snap.clone()),
+        });
+        let registry = agent_tools::build_registry(ctx);
+        let planner = descent_agent::AiPlanner::default();
+        match planner
+            .plan(&snap.settings, &snap.api_key, &snap.username, &instruction, &registry)
+            .await
+        {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => {
+                return Err(
+                    "Descent couldn't turn that into actions with the available tools. Try a more specific instruction, e.g. \"open notepad\"."
+                        .into(),
+                )
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+
+    let snap = provider_snapshot(&state).ok();
+    let ctx = Arc::new(agent_tools::Ctx {
+        automation: state.automation.clone(),
+        provider: snap,
+    });
+    let registry = agent_tools::build_registry(ctx);
+    let control = RunControl::default();
+    state
+        .controls
+        .lock()
+        .map_err(|_| "controls locked".to_string())?
+        .insert(task_id.clone(), control.clone());
+    let policy = state
+        .policy
+        .lock()
+        .map_err(|_| "policy locked".to_string())?
+        .clone();
+    let executor = Executor {
+        policy,
+        emergency: state.emergency.clone(),
+    };
+    let approver = DesktopApprover {
+        approvals: state.approvals.clone(),
+    };
+
+    // The store is not Sync-shared across the spawn; open a second handle to
+    // the same database file for the background task.
+    let db_path = {
+        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        store.db_path().map_err(|e| e.to_string())?
+    };
+    let app_handle = state.app.lock().unwrap().clone();
+    tokio::spawn(async move {
+        let Ok(bg_store) = Store::open(&db_path) else {
+            return;
+        };
+        let emit_app = app_handle.clone();
+        let _ = executor
+            .run(
+                &bg_store,
+                &registry,
+                &approver,
+                &control,
+                &mut task,
+                plan,
+                move |event| {
+                    if let Some(app) = &emit_app {
+                        let _ = app.emit("agent-event", &event);
+                    }
+                },
+            )
+            .await;
+    });
+    Ok(record)
+}
+
+#[tauri::command]
+fn resolve_approval(
+    state: State<'_, AppState>,
+    task_id: String,
+    approved: bool,
+) -> CmdResult<()> {
+    if let Some(tx) = state.approvals.lock().unwrap().remove(&task_id) {
+        let _ = tx.send(approved);
+        Ok(())
+    } else {
+        Err("No pending approval for that task (it may have timed out).".into())
+    }
+}
+
+#[tauri::command]
+fn cancel_task(state: State<'_, AppState>, task_id: String) -> CmdResult<()> {
+    match state.controls.lock().unwrap().get(&task_id) {
+        Some(c) => {
+            c.cancel.cancel();
+            Ok(())
+        }
+        None => Err("That task is not running.".into()),
+    }
+}
+
+#[tauri::command]
+fn pause_task(state: State<'_, AppState>, task_id: String) -> CmdResult<()> {
+    match state.controls.lock().unwrap().get(&task_id) {
+        Some(c) => {
+            c.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        None => Err("That task is not running.".into()),
+    }
+}
+
+#[tauri::command]
+fn resume_task(state: State<'_, AppState>, task_id: String) -> CmdResult<()> {
+    match state.controls.lock().unwrap().get(&task_id) {
+        Some(c) => {
+            c.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        None => Err("That task is not running.".into()),
+    }
+}
+
+#[tauri::command]
+fn emergency_stop(state: State<'_, AppState>) -> CmdResult<()> {
+    state.emergency.stop();
+    for c in state.controls.lock().unwrap().values() {
+        c.cancel.cancel();
+    }
+    let _ = state.speaker.stop();
+    state.voice.lock().unwrap().interrupt();
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_emergency_stop(state: State<'_, AppState>) -> CmdResult<()> {
+    state.emergency.reset();
+    Ok(())
+}
+
+#[tauri::command]
+fn list_agent_tasks(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<descent_storage::AgentTaskRecord>> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .list_agent_tasks(50)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_tool_executions(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<descent_storage::ToolExecutionRecord>> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .list_tool_executions(100)
+        .map_err(|e| e.to_string())
+}
+
+// ---------------- Phase 1: voice ----------------
+
+#[tauri::command]
+fn voice_start_listening(state: State<'_, AppState>) -> CmdResult<String> {
+    state.voice.lock().unwrap().start_listening().map_err(|e| e.to_string())?;
+    match state.recorder.lock().unwrap().start() {
+        Ok(()) => Ok("listening".into()),
+        Err(e) => {
+            state.voice.lock().unwrap().interrupt();
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+async fn voice_stop_and_transcribe(state: State<'_, AppState>) -> CmdResult<String> {
+    state.voice.lock().unwrap().stop_listening().map_err(|e| e.to_string())?;
+    let audio = state.recorder.lock().unwrap().stop().map_err(|e| e.to_string())?;
+    let snap = provider_snapshot(&state)?;
+    let text = state
+        .ai
+        .transcribe_audio(&snap.settings, &snap.api_key, audio.wav_bytes)
+        .await
+        .map_err(|e| e.to_string());
+    state.voice.lock().unwrap().finish();
+    text
+}
+
+#[tauri::command]
+async fn speak_text(state: State<'_, AppState>, text: String) -> CmdResult<()> {
+    let prefs = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .get_voice_preferences()
+        .map_err(|e| e.to_string())?;
+    if !prefs.tts_enabled {
+        return Err("Text-to-speech is disabled in Settings.".into());
+    }
+    state.voice.lock().unwrap().begin_speaking().map_err(|e| e.to_string())?;
+    let speaker = state.speaker.clone();
+    let spoken = text.clone();
+    let result = tokio::task::spawn_blocking(move || speaker.speak(&spoken, prefs.tts_rate))
+        .await
+        .map_err(|e| e.to_string())?;
+    state.voice.lock().unwrap().finish();
+    result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_speech(state: State<'_, AppState>) -> CmdResult<()> {
+    state.speaker.stop().map_err(|e| e.to_string())?;
+    state.voice.lock().unwrap().interrupt();
+    Ok(())
+}
+
+#[tauri::command]
+fn set_microphone_muted(state: State<'_, AppState>, muted: bool) -> CmdResult<()> {
+    state.voice.lock().unwrap().set_muted(muted);
+    if muted {
+        let _ = state.recorder.lock().unwrap().stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_voice_preferences(
+    state: State<'_, AppState>,
+) -> CmdResult<descent_storage::VoicePreferences> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .get_voice_preferences()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_voice_preferences(
+    state: State<'_, AppState>,
+    prefs: descent_storage::VoicePreferences,
+) -> CmdResult<()> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?
+        .save_voice_preferences(&prefs)
+        .map_err(|e| e.to_string())
+}
+
+// ---------------- Phase 1: floating assistant window ----------------
+
+#[tauri::command]
+async fn show_main_window(app: tauri::AppHandle) -> CmdResult<()> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        w.show().map_err(|e| e.to_string())?;
+        w.set_focus().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_floating_window(app: tauri::AppHandle) -> CmdResult<bool> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("floating") {
+        let visible = w.is_visible().unwrap_or(false);
+        if visible {
+            w.hide().map_err(|e| e.to_string())?;
+            return Ok(false);
+        }
+        w.show().map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "floating",
+        tauri::WebviewUrl::App("index.html?window=floating".into()),
+    )
+    .title("Descent")
+    .inner_size(380.0, 210.0)
+    .always_on_top(true)
+    .decorations(false)
+    .resizable(false)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -390,10 +951,39 @@ pub fn run() {
                 .expect("failed to resolve app data dir");
             let store =
                 Store::open(&data_dir.join("descent.db")).expect("failed to open Descent database");
+            let mut policy = Policy::default();
+            if let Ok(rows) = store.get_permissions_json() {
+                for (cat, mode) in rows {
+                    let c = match cat.as_str() {
+                        "basic" => Some(Category::Basic),
+                        "standard" => Some(Category::Standard),
+                        "advanced" => Some(Category::Advanced),
+                        _ => None,
+                    };
+                    let m = match mode.as_str() {
+                        "allow" => Some(CategoryMode::Allow),
+                        "ask" => Some(CategoryMode::Ask),
+                        "deny" => Some(CategoryMode::Deny),
+                        _ => None,
+                    };
+                    if let (Some(c), Some(m)) = (c, m) {
+                        policy.set_mode(c, m);
+                    }
+                }
+            }
             app.manage(AppState {
                 store: Mutex::new(store),
                 creds: KeyringCredentialStore,
                 ai: AiClient::new(),
+                automation: Arc::new(DesktopAutomation),
+                policy: Mutex::new(policy),
+                emergency: EmergencyStop::default(),
+                controls: Mutex::new(HashMap::new()),
+                approvals: Arc::new(Mutex::new(HashMap::new())),
+                app: Mutex::new(Some(app.handle().clone())),
+                voice: Mutex::new(VoiceController::default()),
+                recorder: Mutex::new(MicrophoneRecorder::default()),
+                speaker: Arc::new(NativeSpeaker::default()),
             });
             Ok(())
         })
@@ -410,7 +1000,31 @@ pub fn run() {
             list_messages,
             send_message,
             get_setting,
-            save_setting
+            save_setting,
+            send_message_stream,
+            get_computer_info,
+            capture_screen_preview,
+            ask_about_screen,
+            get_policy,
+            set_policy_mode,
+            run_agent_instruction,
+            resolve_approval,
+            cancel_task,
+            pause_task,
+            resume_task,
+            emergency_stop,
+            reset_emergency_stop,
+            list_agent_tasks,
+            list_tool_executions,
+            voice_start_listening,
+            voice_stop_and_transcribe,
+            speak_text,
+            stop_speech,
+            set_microphone_muted,
+            get_voice_preferences,
+            save_voice_preferences,
+            toggle_floating_window,
+            show_main_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Descent");
