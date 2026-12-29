@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 concurrency:
   group: windows-build-${{ github.ref }}
@@ -47,52 +46,15 @@ jobs:
           npm run test
           npm run build
 
-      - name: Rust fmt check (TEMP auto-format)
-        shell: pwsh
-        run: |
-          cargo fmt --all
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if (git diff --cached --quiet) { echo "fmt clean" } else { git commit -m "TEMP auto-format"; git push }
+      - name: Rust fmt check
+        run: cargo fmt --all -- --check
 
-      - name: Rust clippy (TEMP diagnostics)
-        id: clippy
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $out = cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Out-String
-          $out | Out-File -FilePath clippy.log -Encoding utf8
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Rust tests (TEMP diagnostics)
-        id: tests
-        if: always()
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $out = cargo test --workspace 2>&1 | Out-String
-          $out | Out-File -FilePath tests.log -Encoding utf8
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: TEMP report diagnostics issue
-        if: always() && (steps.clippy.outcome == 'failure' || steps.tests.outcome == 'failure')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $body = "## clippy.log`n`n``````text`n" + ((Get-Content clippy.log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n") + "`n``````"
-          if (Test-Path tests.log) { $body += "`n`n## tests.log`n`n``````text`n" + ((Get-Content tests.log | Select-Object -Last 120) -join "`n") + "`n``````" }
-          $body | Out-File body.md -Encoding utf8
-          gh issue create --title "TEMP diagnostics run ${{ github.run_id }}" --body-file body.md
-      - name: Rust clippy (gate)
-        if: steps.clippy.outcome == 'failure'
-        run: exit 1
-      - name: Rust tests (gate)
-        if: steps.tests.outcome == 'failure'
-        run: exit 1
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Rust tests
+        run: cargo test --workspace
 
-      # Tauri's Windows prerequisites (MSVC + WebView2) are present on
-      # windows-latest; NSIS is installed by the Tauri bundler action step.
       - name: Build Tauri app and Windows bundles (NSIS + MSI)
         uses: tauri-apps/tauri-action@v0
         env:
