@@ -214,12 +214,15 @@ impl AiClient {
                         .iter()
                         .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
                 );
-                self
-                    .apply_auth(self.http.post(format!("{base}/chat/completions")), settings, api_key)
-                    .json(&serde_json::json!({"model": model, "messages": messages}))
-                    .send()
-                    .await
-                    .map_err(map_reqwest_err)?
+                self.apply_auth(
+                    self.http.post(format!("{base}/chat/completions")),
+                    settings,
+                    api_key,
+                )
+                .json(&serde_json::json!({"model": model, "messages": messages}))
+                .send()
+                .await
+                .map_err(map_reqwest_err)?
             }
         };
         let status = resp.status();
@@ -408,7 +411,6 @@ impl AiClient {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredModel {
     pub id: String,
@@ -450,7 +452,12 @@ pub fn capability_heuristics(model_id: &str) -> (bool, bool) {
 }
 
 impl AiClient {
-    fn apply_auth(&self, req: reqwest::RequestBuilder, settings: &ProviderSettings, api_key: &str) -> reqwest::RequestBuilder {
+    fn apply_auth(
+        &self,
+        req: reqwest::RequestBuilder,
+        settings: &ProviderSettings,
+        api_key: &str,
+    ) -> reqwest::RequestBuilder {
         // Local runtimes need no key; sending an empty bearer header breaks
         // some of them, so it is omitted entirely.
         if api_key.trim().is_empty() && settings.is_local() {
@@ -647,7 +654,11 @@ mod tests {
 
     #[test]
     fn local_providers_need_no_key_and_qwen_heuristics() {
-        let s = ProviderSettings { provider: ProviderId::Ollama, model: String::new(), endpoint: None };
+        let s = ProviderSettings {
+            provider: ProviderId::Ollama,
+            model: String::new(),
+            endpoint: None,
+        };
         assert!(s.is_local());
         assert_eq!(s.effective_model(), "Qwen2.5:7b");
         assert_eq!(s.base_url().unwrap(), "http://localhost:11434/v1");
@@ -655,18 +666,35 @@ mod tests {
         assert!(vision && tools);
         let (vision, tools) = capability_heuristics("Qwen2.5:7b");
         assert!(!vision && tools);
-        let cloud = ProviderSettings { provider: ProviderId::Openai, model: String::new(), endpoint: None };
+        let cloud = ProviderSettings {
+            provider: ProviderId::Openai,
+            model: String::new(),
+            endpoint: None,
+        };
         assert!(!cloud.is_local());
     }
 
     #[tokio::test]
     async fn discover_models_against_mock_ollama() {
-        let url = mock_server("{\"data\":[{\"id\":\"Qwen2.5:7b\"},{\"id\":\"llama3.2:3b\"}]}", 200);
-        let s = ProviderSettings { provider: ProviderId::Ollama, model: String::new(), endpoint: Some(url) };
+        let url = mock_server(
+            "{\"data\":[{\"id\":\"Qwen2.5:7b\"},{\"id\":\"llama3.2:3b\"}]}",
+            200,
+        );
+        let s = ProviderSettings {
+            provider: ProviderId::Ollama,
+            model: String::new(),
+            endpoint: Some(url),
+        };
         let models = AiClient::new().discover_models(&s, "").await.unwrap();
         assert_eq!(models.len(), 2);
         assert!(models.iter().all(|m| m.local));
-        assert!(models.iter().find(|m| m.id == "Qwen2.5:7b").unwrap().tool_calling_detected);
+        assert!(
+            models
+                .iter()
+                .find(|m| m.id == "Qwen2.5:7b")
+                .unwrap()
+                .tool_calling_detected
+        );
     }
 
     #[tokio::test]

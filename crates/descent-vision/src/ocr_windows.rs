@@ -8,9 +8,7 @@ mod imp {
     use super::*;
     use windows::Graphics::Imaging::BitmapDecoder;
     use windows::Media::Ocr::OcrEngine;
-    use windows::Storage::Streams::{
-        DataWriter, InMemoryRandomAccessStream,
-    };
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
     pub fn recognize_png(png: &[u8]) -> Result<Vec<TextRegion>, VisionError> {
         // Feed the PNG bytes through an in-memory stream -> SoftwareBitmap.

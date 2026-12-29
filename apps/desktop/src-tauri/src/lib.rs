@@ -1018,7 +1018,6 @@ fn save_voice_preferences(
         .map_err(|e| e.to_string())
 }
 
-
 // ---------------- v0.3.0: local models, UIA, OCR, browsers ----------------
 
 #[tauri::command]
@@ -1068,7 +1067,10 @@ async fn save_model_selection(
         .trim_matches('"')
         .to_string();
     let result = save_provider_config(state.clone(), input).await?;
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     store
         .save_model_config(&descent_storage::ModelConfigRecord {
             id: format!("{provider_name}:{model}"),
@@ -1086,7 +1088,9 @@ async fn save_model_selection(
 }
 
 #[tauri::command]
-fn list_model_configs(state: State<'_, AppState>) -> CmdResult<Vec<descent_storage::ModelConfigRecord>> {
+fn list_model_configs(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<descent_storage::ModelConfigRecord>> {
     state
         .store
         .lock()
@@ -1100,12 +1104,10 @@ async fn inspect_ui(
     state: State<'_, AppState>,
 ) -> CmdResult<Vec<descent_automation::uia::UiElementInfo>> {
     let _ = &state;
-    tokio::task::spawn_blocking(|| {
-        descent_automation::uia::inspect_active_window(8, 300)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e: descent_automation::AutomationError| e.to_string())
+    tokio::task::spawn_blocking(|| descent_automation::uia::inspect_active_window(8, 300))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e: descent_automation::AutomationError| e.to_string())
 }
 
 #[tauri::command]
@@ -1169,11 +1171,14 @@ pub struct BrowserWindowInfo {
 
 #[tauri::command]
 async fn get_browser_info(state: State<'_, AppState>) -> CmdResult<Vec<BrowserWindowInfo>> {
-    let windows = state
-        .automation
-        .list_windows()
-        .map_err(|e| e.to_string())?;
-    let browsers = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"];
+    let windows = state.automation.list_windows().map_err(|e| e.to_string())?;
+    let browsers = [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+    ];
     let mut out: Vec<BrowserWindowInfo> = windows
         .into_iter()
         .filter(|w| browsers.contains(&w.process_name.to_lowercase().as_str()))

@@ -574,7 +574,6 @@ impl Store {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfigRecord {
     pub id: String,
@@ -591,7 +590,8 @@ pub struct ModelConfigRecord {
 impl Store {
     pub fn save_model_config(&self, cfg: &ModelConfigRecord) -> Result<()> {
         if cfg.is_default {
-            self.conn.execute("UPDATE model_configs SET is_default = 0", [])?;
+            self.conn
+                .execute("UPDATE model_configs SET is_default = 0", [])?;
         }
         self.conn.execute(
             "INSERT INTO model_configs (id, provider, model, endpoint, is_local, vision_detected, tool_calling_detected, context_window, is_default, updated_at)
@@ -613,7 +613,10 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ModelConfigRecord {
-                id: r.get(0)?, provider: r.get(1)?, model: r.get(2)?, endpoint: r.get(3)?,
+                id: r.get(0)?,
+                provider: r.get(1)?,
+                model: r.get(2)?,
+                endpoint: r.get(3)?,
                 is_local: r.get::<_, i64>(4)? != 0,
                 vision_detected: r.get::<_, i64>(5)? != 0,
                 tool_calling_detected: r.get::<_, i64>(6)? != 0,
@@ -621,7 +624,8 @@ impl Store {
                 is_default: r.get::<_, i64>(8)? != 0,
             })
         })?;
-        rows.collect::<std::result::Result<_, _>>().map_err(StorageError::from)
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn save_task_step(
@@ -756,9 +760,15 @@ mod tests {
         assert!(store.schema_version().unwrap() >= 3);
         store.recover_interrupted_tasks().unwrap();
         let cfg = ModelConfigRecord {
-            id: "ollama:Qwen2.5:7b".into(), provider: "ollama".into(), model: "Qwen2.5:7b".into(),
-            endpoint: Some("http://localhost:11434/v1".into()), is_local: true,
-            vision_detected: false, tool_calling_detected: true, context_window: None, is_default: true,
+            id: "ollama:Qwen2.5:7b".into(),
+            provider: "ollama".into(),
+            model: "Qwen2.5:7b".into(),
+            endpoint: Some("http://localhost:11434/v1".into()),
+            is_local: true,
+            vision_detected: false,
+            tool_calling_detected: true,
+            context_window: None,
+            is_default: true,
         };
         store.save_model_config(&cfg).unwrap();
         let list = store.list_model_configs().unwrap();
@@ -766,10 +776,19 @@ mod tests {
         assert!(list[0].is_local && list[0].is_default);
         // An in-flight task becomes an honestly-interrupted failure.
         let now = Utc::now();
-        store.save_agent_task(&AgentTaskRecord {
-            id: "t9".into(), instruction: "x".into(), status: "running".into(), plan_json: "[]".into(),
-            current_step: 0, error: None, result: None, created_at: now, updated_at: now,
-        }).unwrap();
+        store
+            .save_agent_task(&AgentTaskRecord {
+                id: "t9".into(),
+                instruction: "x".into(),
+                status: "running".into(),
+                plan_json: "[]".into(),
+                current_step: 0,
+                error: None,
+                result: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
         assert_eq!(store.recover_interrupted_tasks().unwrap(), 1);
         let task = &store.list_agent_tasks(10).unwrap()[0];
         assert_eq!(task.status, "failed");

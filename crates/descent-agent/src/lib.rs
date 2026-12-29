@@ -519,7 +519,11 @@ impl Executor {
                 idx as i64,
                 &step.tool,
                 &step.args.to_string(),
-                if outcome.success { "completed" } else { "failed" },
+                if outcome.success {
+                    "completed"
+                } else {
+                    "failed"
+                },
                 Some(&outcome.detail),
             );
             on_event(AgentEvent::StepFinished {

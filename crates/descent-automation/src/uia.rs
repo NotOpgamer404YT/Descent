@@ -112,7 +112,10 @@ mod imp {
         }
     }
 
-    fn collect(max_depth: usize, limit: usize) -> Result<(UIAutomation, UITreeWalker, Vec<UiElementInfo>)> {
+    fn collect(
+        max_depth: usize,
+        limit: usize,
+    ) -> Result<(UIAutomation, UITreeWalker, Vec<UiElementInfo>)> {
         let automation = automation()?;
         let walker = automation
             .get_control_view_walker()
