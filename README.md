@@ -61,6 +61,8 @@ docs/                  Architecture and development notes
 
 Phase 0 (foundation): desktop app, first-run wizard, secure credential storage, local SQLite, provider connectivity and chat, Windows installer pipeline. Autonomous computer control, screen understanding, OCR, voice and plugins are **not** implemented yet — by design.
 
+Phase 1: Will be implemented soon
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
