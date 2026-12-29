@@ -631,7 +631,7 @@ pub fn build_registry(ctx: Arc<Ctx>) -> descent_agent::ToolRegistry {
     r.register(Arc::new(CaptureScreenTool(ctx.clone())));
     r.register(Arc::new(OpenUrlTool));
     r.register(Arc::new(PrepareMessageTool(ctx.clone())));
-    r.register(Arc::new(SendPreparedMessageTool(ctx)));
+    r.register(Arc::new(SendPreparedMessageTool(ctx.clone())));
     r.register(Arc::new(ListFilesTool));
     r.register(Arc::new(InspectUiTool(ctx.clone())));
     r.register(Arc::new(UiInvokeTool(ctx.clone())));
