@@ -167,15 +167,9 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome;
 }
 
+#[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
-}
-impl Default for ToolRegistry {
-    fn default() -> Self {
-        ToolRegistry {
-            tools: HashMap::new(),
-        }
-    }
 }
 impl ToolRegistry {
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
