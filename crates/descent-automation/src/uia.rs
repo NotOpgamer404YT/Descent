@@ -237,16 +237,22 @@ mod imp {
     pub fn focus_element(name_fragment: &str) -> Result<String> {
         let el = find_in_focused_window(name_fragment)?;
         let name = el.get_name().unwrap_or_default();
-        el.try_focus()
-            .map_err(|e| AutomationError::Platform(e.to_string()))?;
+        if !el.try_focus() {
+            return Err(AutomationError::Platform(format!(
+                "Could not focus '{name}'."
+            )));
+        }
         Ok(format!("Focused '{name}' via UI Automation."))
     }
 
     pub fn type_into_element(name_fragment: &str, keys: &str) -> Result<String> {
         let el = find_in_focused_window(name_fragment)?;
         let name = el.get_name().unwrap_or_default();
-        el.try_focus()
-            .map_err(|e| AutomationError::Platform(e.to_string()))?;
+        if !el.try_focus() {
+            return Err(AutomationError::Platform(format!(
+                "Could not focus '{name}'."
+            )));
+        }
         el.send_keys(keys, 30)
             .map_err(|e| AutomationError::Platform(e.to_string()))?;
         Ok(format!("Typed into '{name}' via UI Automation."))
