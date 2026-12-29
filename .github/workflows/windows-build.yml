@@ -74,10 +74,10 @@ jobs:
           set +e
           {
             echo "Clippy excerpt:"
-            grep -B2 -A12 "^error" clippy-output.txt 2>/dev/null | head -120
+            tail -150 clippy-output.txt 2>/dev/null
             echo
             echo "Test excerpt:"
-            grep -B2 -A12 -E "^error|FAILED|panicked" test-output.txt 2>/dev/null | head -120
+            tail -80 test-output.txt 2>/dev/null
           } > diag.md
           gh issue create --title "TEMP CI diagnostics run ${{ github.run_id }}" --body-file diag.md || true
 
