@@ -1030,7 +1030,7 @@ async fn provider_connection_test(
     // Real preflight: never trusts saved settings, never needs an API key
     // for local runtimes, and reports each failure class distinctly.
     let provider_id = provider;
-    let mut settings = ProviderSettings {
+    let settings = ProviderSettings {
         provider: provider_id,
         endpoint: if endpoint.trim().is_empty() {
             None
