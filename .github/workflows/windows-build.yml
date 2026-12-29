@@ -86,8 +86,12 @@ jobs:
         run: |
           set +e
           {
-            echo "Clippy/tests tail:"
-            tail -150 clippy-output.txt test-output.txt 2>/dev/null
+            echo "pwd: $(pwd)"
+            ls -la *.txt 2>/dev/null
+            echo "--- clippy-output.txt ---"
+            cat clippy-output.txt 2>/dev/null | tail -200
+            echo "--- test-output.txt ---"
+            cat test-output.txt 2>/dev/null | tail -80
           } > diag.md
           gh issue create --title "TEMP CI diagnostics run ${{ github.run_id }}" --body-file diag.md || true
 
