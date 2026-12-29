@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: windows-build-${{ github.ref }}
@@ -61,6 +62,23 @@ jobs:
             done
             exit $code
           fi
+
+      # TEMP diagnostic: surface Rust failures in an issue (log downloads are
+      # not reachable from the authoring environment). Removed after Phase 1.
+      - name: TEMP report Rust failure
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "Clippy excerpt:"
+            grep -B2 -A12 "^error" clippy-output.txt 2>/dev/null | head -120
+            echo
+            echo "Test excerpt:"
+            grep -B2 -A12 -E "^error|FAILED|panicked" test-output.txt 2>/dev/null | head -120
+          } > diag.md
+          gh issue create --title "TEMP CI diagnostics run ${{ github.run_id }}" --body-file diag.md || true
 
       - name: Rust tests
         shell: bash
