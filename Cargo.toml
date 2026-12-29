@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/descent-core", "crates/descent-storage", "crates/descent-ai", "apps/desktop/src-tauri"]
+members = ["crates/descent-core", "crates/descent-storage", "crates/descent-ai", "crates/descent-permissions", "crates/descent-automation", "crates/descent-vision", "crates/descent-voice", "crates/descent-agent", "apps/desktop/src-tauri"]
 
 [workspace.package]
 edition = "2021"
 license = "Apache-2.0"
-version = "0.1.0"
+version = "0.3.0"
 rust-version = "1.77"
 
 [workspace.dependencies]

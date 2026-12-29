@@ -1,0 +1,14 @@
+[package]
+name = "descent-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+descent-automation = { path = "../descent-automation" }
+descent-ai = { path = "../descent-ai" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation"] }

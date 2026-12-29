@@ -53,20 +53,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        shell: bash
-        run: |
-          set +e
-          cargo test --workspace 2>&1 | tee test-output.txt
-          code=${PIPESTATUS[0]}
-          if [ $code -ne 0 ]; then
-            grep -E "FAILED|panicked|failures:|test .* \.\.\. FAILED|error\[" test-output.txt | head -20 | while IFS= read -r line; do
-              echo "::error::${line//\%/%25}"
-            done
-            exit $code
-          fi
+        run: cargo test --workspace
 
-      # Tauri's Windows prerequisites (MSVC + WebView2) are present on
-      # windows-latest; NSIS is installed by the Tauri bundler action step.
       - name: Build Tauri app and Windows bundles (NSIS + MSI)
         uses: tauri-apps/tauri-action@v0
         env:

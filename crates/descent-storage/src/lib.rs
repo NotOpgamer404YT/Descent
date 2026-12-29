@@ -77,6 +77,70 @@ const MIGRATIONS: &[&str] = &[
         updated_at TEXT NOT NULL
     );
     "#,
+    // v2 (Phase 1): agent tasks, steps, tool executions, permissions, voice prefs.
+    r#"
+    CREATE TABLE IF NOT EXISTS agent_tasks (
+        id TEXT PRIMARY KEY,
+        instruction TEXT NOT NULL,
+        status TEXT NOT NULL,
+        plan_json TEXT NOT NULL DEFAULT '[]',
+        current_step INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        result TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS task_steps (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL,
+        tool TEXT NOT NULL,
+        args_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL,
+        result TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tool_executions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        tool TEXT NOT NULL,
+        capability TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        success INTEGER NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS automation_permissions (
+        category TEXT PRIMARY KEY,
+        mode TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS voice_preferences (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        tts_enabled INTEGER NOT NULL DEFAULT 1,
+        tts_rate REAL NOT NULL DEFAULT 1.0,
+        voice_name TEXT,
+        push_to_talk INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO voice_preferences (id, tts_enabled, tts_rate, voice_name, push_to_talk, updated_at)
+      VALUES (1, 1, 1.0, NULL, 1, '1970-01-01T00:00:00+00:00');
+    "#,
+    // v3 (v0.3.0): unified local/cloud model configurations.
+    r#"
+    CREATE TABLE IF NOT EXISTS model_configs (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        endpoint TEXT,
+        is_local INTEGER NOT NULL DEFAULT 0,
+        vision_detected INTEGER NOT NULL DEFAULT 0,
+        tool_calling_detected INTEGER NOT NULL DEFAULT 0,
+        context_window INTEGER,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    );
+    "#,
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +224,15 @@ impl Store {
             params![Utc::now().to_rfc3339()],
         )?;
         Ok(())
+    }
+
+    pub fn db_path(&self) -> Result<PathBuf> {
+        if self.path.as_os_str() == ":memory:" {
+            return Err(StorageError::Credential(
+                "in-memory database has no file path".into(),
+            ));
+        }
+        Ok(self.path.clone())
     }
 
     pub fn schema_version(&self) -> Result<i64> {
@@ -368,6 +441,228 @@ impl Store {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentTaskRecord {
+    pub id: String,
+    pub instruction: String,
+    pub status: String,
+    pub plan_json: String,
+    pub current_step: i64,
+    pub error: Option<String>,
+    pub result: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolExecutionRecord {
+    pub id: String,
+    pub task_id: Option<String>,
+    pub tool: String,
+    pub capability: String,
+    pub decision: String,
+    pub success: bool,
+    pub detail: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoicePreferences {
+    pub tts_enabled: bool,
+    pub tts_rate: f32,
+    pub voice_name: Option<String>,
+    pub push_to_talk: bool,
+}
+
+impl Store {
+    pub fn save_agent_task(&self, task: &AgentTaskRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, instruction, status, plan_json, current_step, error, result, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+             ON CONFLICT(id) DO UPDATE SET status=excluded.status, plan_json=excluded.plan_json,
+               current_step=excluded.current_step, error=excluded.error, result=excluded.result, updated_at=excluded.updated_at",
+            params![task.id, task.instruction, task.status, task.plan_json, task.current_step, task.error, task.result, task.created_at.to_rfc3339(), task.updated_at.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_agent_tasks(&self, limit: i64) -> Result<Vec<AgentTaskRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, instruction, status, plan_json, current_step, error, result, created_at, updated_at FROM agent_tasks ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| {
+            Ok(AgentTaskRecord {
+                id: r.get(0)?,
+                instruction: r.get(1)?,
+                status: r.get(2)?,
+                plan_json: r.get(3)?,
+                current_step: r.get(4)?,
+                error: r.get(5)?,
+                result: r.get(6)?,
+                created_at: parse_ts(&r.get::<_, String>(7)?),
+                updated_at: parse_ts(&r.get::<_, String>(8)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn record_tool_execution(&self, rec: &ToolExecutionRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tool_executions (id, task_id, tool, capability, decision, success, detail, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![rec.id, rec.task_id, rec.tool, rec.capability, rec.decision, rec.success as i64, rec.detail, rec.created_at.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tool_executions(&self, limit: i64) -> Result<Vec<ToolExecutionRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, task_id, tool, capability, decision, success, detail, created_at FROM tool_executions ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| {
+            Ok(ToolExecutionRecord {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                tool: r.get(2)?,
+                capability: r.get(3)?,
+                decision: r.get(4)?,
+                success: r.get::<_, i64>(5)? != 0,
+                detail: r.get(6)?,
+                created_at: parse_ts(&r.get::<_, String>(7)?),
+            })
+        })?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_permissions_json(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT category, mode FROM automation_permissions")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn set_permission_mode(&self, category: &str, mode: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO automation_permissions (category, mode) VALUES (?1, ?2) ON CONFLICT(category) DO UPDATE SET mode=excluded.mode",
+            params![category, mode],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_voice_preferences(&self) -> Result<VoicePreferences> {
+        self.conn.query_row(
+            "SELECT tts_enabled, tts_rate, voice_name, push_to_talk FROM voice_preferences WHERE id = 1",
+            [],
+            |r| Ok(VoicePreferences {
+                tts_enabled: r.get::<_, i64>(0)? != 0,
+                tts_rate: r.get::<_, f64>(1)? as f32,
+                voice_name: r.get(2)?,
+                push_to_talk: r.get::<_, i64>(3)? != 0,
+            }),
+        ).map_err(StorageError::from)
+    }
+
+    pub fn save_voice_preferences(&self, prefs: &VoicePreferences) -> Result<()> {
+        self.conn.execute(
+            "UPDATE voice_preferences SET tts_enabled=?1, tts_rate=?2, voice_name=?3, push_to_talk=?4, updated_at=?5 WHERE id=1",
+            params![prefs.tts_enabled as i64, prefs.tts_rate as f64, prefs.voice_name, prefs.push_to_talk as i64, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelConfigRecord {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: Option<String>,
+    pub is_local: bool,
+    pub vision_detected: bool,
+    pub tool_calling_detected: bool,
+    pub context_window: Option<i64>,
+    pub is_default: bool,
+}
+
+impl Store {
+    pub fn save_model_config(&self, cfg: &ModelConfigRecord) -> Result<()> {
+        if cfg.is_default {
+            self.conn
+                .execute("UPDATE model_configs SET is_default = 0", [])?;
+        }
+        self.conn.execute(
+            "INSERT INTO model_configs (id, provider, model, endpoint, is_local, vision_detected, tool_calling_detected, context_window, is_default, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, model=excluded.model, endpoint=excluded.endpoint,
+               is_local=excluded.is_local, vision_detected=excluded.vision_detected,
+               tool_calling_detected=excluded.tool_calling_detected, context_window=excluded.context_window,
+               is_default=excluded.is_default, updated_at=excluded.updated_at",
+            params![cfg.id, cfg.provider, cfg.model, cfg.endpoint, cfg.is_local as i64,
+                cfg.vision_detected as i64, cfg.tool_calling_detected as i64, cfg.context_window,
+                cfg.is_default as i64, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_model_configs(&self) -> Result<Vec<ModelConfigRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, provider, model, endpoint, is_local, vision_detected, tool_calling_detected, context_window, is_default FROM model_configs ORDER BY is_default DESC, provider, model",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ModelConfigRecord {
+                id: r.get(0)?,
+                provider: r.get(1)?,
+                model: r.get(2)?,
+                endpoint: r.get(3)?,
+                is_local: r.get::<_, i64>(4)? != 0,
+                vision_detected: r.get::<_, i64>(5)? != 0,
+                tool_calling_detected: r.get::<_, i64>(6)? != 0,
+                context_window: r.get(7)?,
+                is_default: r.get::<_, i64>(8)? != 0,
+            })
+        })?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn save_task_step(
+        &self,
+        task_id: &str,
+        idx: i64,
+        tool: &str,
+        args_json: &str,
+        status: &str,
+        result: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO task_steps (id, task_id, idx, tool, args_json, status, result, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)
+             ON CONFLICT(id) DO UPDATE SET status=excluded.status, result=excluded.result, updated_at=excluded.updated_at",
+            params![format!("{task_id}:{idx}"), task_id, idx, tool, args_json, status, result, now],
+        )?;
+        Ok(())
+    }
+
+    /// Tasks left mid-flight by an app exit are NOT silently resumed: their
+    /// side effects may already have happened. They are closed as
+    /// interrupted so the user can review before starting a fresh task.
+    pub fn recover_interrupted_tasks(&self) -> Result<u32> {
+        let changed = self.conn.execute(
+            "UPDATE agent_tasks
+             SET status = 'failed',
+                 error = 'Interrupted by app exit. Not resumed automatically: some actions may already have completed. Review the recorded steps, then start a fresh task if needed.',
+                 updated_at = ?1
+             WHERE status IN ('created','planning','running','awaiting_approval','paused')",
+            params![Utc::now().to_rfc3339()],
+        )?;
+        Ok(changed as u32)
+    }
+}
+
 fn parse_ts(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
@@ -458,6 +753,72 @@ pub mod test_support {
 mod tests {
     use super::test_support::MemoryCredentialStore;
     use super::*;
+
+    #[test]
+    fn migration_v3_models_and_task_recovery() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.schema_version().unwrap() >= 3);
+        store.recover_interrupted_tasks().unwrap();
+        let cfg = ModelConfigRecord {
+            id: "ollama:Qwen2.5:7b".into(),
+            provider: "ollama".into(),
+            model: "Qwen2.5:7b".into(),
+            endpoint: Some("http://localhost:11434/v1".into()),
+            is_local: true,
+            vision_detected: false,
+            tool_calling_detected: true,
+            context_window: None,
+            is_default: true,
+        };
+        store.save_model_config(&cfg).unwrap();
+        let list = store.list_model_configs().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].is_local && list[0].is_default);
+        // An in-flight task becomes an honestly-interrupted failure.
+        let now = Utc::now();
+        store
+            .save_agent_task(&AgentTaskRecord {
+                id: "t9".into(),
+                instruction: "x".into(),
+                status: "running".into(),
+                plan_json: "[]".into(),
+                current_step: 0,
+                error: None,
+                result: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        assert_eq!(store.recover_interrupted_tasks().unwrap(), 1);
+        let task = &store.list_agent_tasks(10).unwrap()[0];
+        assert_eq!(task.status, "failed");
+        assert!(task.error.as_ref().unwrap().contains("Interrupted"));
+    }
+
+    #[test]
+    fn phase1_migration_creates_agent_tables() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.schema_version().unwrap() >= 2);
+        let now = Utc::now();
+        store
+            .save_agent_task(&AgentTaskRecord {
+                id: "t1".into(),
+                instruction: "open notepad".into(),
+                status: "planning".into(),
+                plan_json: "[]".into(),
+                current_step: 0,
+                error: None,
+                result: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        assert_eq!(store.list_agent_tasks(10).unwrap().len(), 1);
+        store.set_permission_mode("basic", "allow").unwrap();
+        assert_eq!(store.get_permissions_json().unwrap().len(), 1);
+        let prefs = store.get_voice_preferences().unwrap();
+        assert!(prefs.tts_enabled);
+    }
 
     #[test]
     fn migrations_and_profile_roundtrip() {

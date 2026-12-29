@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type ProviderId = "openai" | "gemini" | "anthropic" | "groq" | "custom";
+export type ProviderId = "openai" | "gemini" | "anthropic" | "groq" | "custom" | "ollama" | "lmstudio" | "llamacpp";
 
 export interface SetupState {
   setup_completed: boolean;
@@ -9,6 +9,7 @@ export interface SetupState {
   model: string;
   endpoint: string | null;
   has_api_key: boolean;
+  is_local: boolean;
   ai_configured: boolean;
   ai_skipped: boolean;
 }
@@ -24,7 +25,7 @@ export const isTauri = () => "__TAURI_INTERNALS__" in window;
  *  In the real app every call goes to Rust; secrets never touch this layer. */
 const mockState: SetupState = {
   setup_completed: false, username: "", provider: null, model: "",
-  endpoint: null, has_api_key: false, ai_configured: false, ai_skipped: false,
+  endpoint: null, has_api_key: false, is_local: false, ai_configured: false, ai_skipped: false,
 };
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -37,7 +38,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     case "save_provider_config": {
       const i = args?.input as ProviderInput;
       mockState.provider = i.provider; mockState.model = i.model; mockState.endpoint = i.endpoint;
-      mockState.has_api_key = !!i.api_key; mockState.ai_configured = true; return structuredClone(mockState) as T;
+      mockState.has_api_key = !!i.api_key; mockState.is_local = ["ollama", "lmstudio", "llamacpp"].includes(i.provider);
+      mockState.ai_configured = true; return structuredClone(mockState) as T;
     }
     case "complete_setup": mockState.setup_completed = true; mockState.ai_skipped = Boolean(args?.skippedAi); return structuredClone(mockState) as T;
     case "delete_api_key": mockState.has_api_key = false; mockState.ai_configured = false; return structuredClone(mockState) as T;
