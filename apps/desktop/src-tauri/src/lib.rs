@@ -1032,12 +1032,16 @@ async fn provider_connection_test(
     let provider_id = provider;
     let mut settings = ProviderSettings {
         provider: provider_id,
-        endpoint,
+        endpoint: if endpoint.trim().is_empty() {
+            None
+        } else {
+            Some(endpoint)
+        },
         model,
     };
     let api_key = if provider_id.requires_api_key() {
         state
-            .store
+            .creds
             .get_api_key(provider_id)
             .ok()
             .flatten()
@@ -1076,7 +1080,7 @@ async fn provider_connection_test(
         "endpoint": settings.endpoint,
         "latency_ms": null,
         "error_kind": if result.is_ok() { serde_json::Value::Null } else { serde_json::json!("provider_error") },
-        "detail": match &result { Ok(()) => "Provider accepted the credentials and listed models.".to_string(), Err(e) => e.to_string() },
+        "detail": match &result { Ok(r) => r.message.clone(), Err(e) => e.to_string() },
         "troubleshooting": if result.is_ok() { "" } else { "Check the API key in Windows Credential Manager and the endpoint. Cloud providers need internet access; local runtimes never use this path." },
     }))
 }
@@ -1087,9 +1091,9 @@ async fn discover_app(app: String) -> CmdResult<serde_json::Value> {
         descent_automation::discovery::discover(&app, &std::collections::HashMap::new())
     })
     .await
-    .map_err(to_err)?;
-    let resolution = result.map_err(to_err)?;
-    Ok(serde_json::to_value(resolution).map_err(to_err)?)
+    .map_err(|e| e.to_string())?;
+    let resolution = result.map_err(|e| e.to_string())?;
+    serde_json::to_value(resolution).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

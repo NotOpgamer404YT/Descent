@@ -444,7 +444,7 @@ impl Tool for WindowStateTool {
         "Change the active (or named) window state. args: {state: 'minimize'|'maximize'|'restore', title?: string}"
     }
     fn capability(&self) -> Capability {
-        Capability::FocusWindow
+        Capability::Mouse
     }
     fn retry_safe(&self) -> bool {
         true
