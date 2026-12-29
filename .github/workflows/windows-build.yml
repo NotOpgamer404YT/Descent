@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 concurrency:
   group: windows-build-${{ github.ref }}
@@ -51,48 +50,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Rust clippy
-        shell: bash
-        run: |
-          set +e
-          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee clippy-output.txt
-          code=${PIPESTATUS[0]}
-          if [ $code -ne 0 ]; then
-            grep -E "^error" clippy-output.txt | head -20 | while IFS= read -r line; do
-              echo "::error::${line//\%/%25}"
-            done
-            exit $code
-          fi
-
-      # TEMP diagnostic: surface Rust failures in an issue (log downloads are
-      # not reachable from the authoring environment). Removed after Phase 1.
-      - name: TEMP report Rust failure
-        if: failure()
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set +e
-          {
-            echo "Clippy excerpt:"
-            tail -150 clippy-output.txt 2>/dev/null
-            echo
-            echo "Test excerpt:"
-            tail -80 test-output.txt 2>/dev/null
-          } > diag.md
-          gh issue create --title "TEMP CI diagnostics run ${{ github.run_id }}" --body-file diag.md || true
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        shell: bash
-        run: |
-          set +e
-          cargo test --workspace 2>&1 | tee test-output.txt
-          code=${PIPESTATUS[0]}
-          if [ $code -ne 0 ]; then
-            grep -E "FAILED|panicked|failures:|test .* \.\.\. FAILED|error\[" test-output.txt | head -20 | while IFS= read -r line; do
-              echo "::error::${line//\%/%25}"
-            done
-            exit $code
-          fi
+        run: cargo test --workspace
 
       # Tauri's Windows prerequisites (MSVC + WebView2) are present on
       # windows-latest; NSIS is installed by the Tauri bundler action step.
