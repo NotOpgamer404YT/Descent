@@ -1038,14 +1038,14 @@ async fn provider_connection_test(
     let api_key = if provider_id.requires_api_key() {
         state
             .store
-            .get_api_key(provider_id.as_str())
+            .get_api_key(provider_id)
             .ok()
             .flatten()
             .unwrap_or_default()
     } else {
         String::new()
     };
-    let client = AiClient::new().map_err(to_err)?;
+    let client = AiClient::new();
     if provider_id.is_local() {
         let probe = client.probe_connection(&settings, &api_key).await;
         let error_kind = if probe.reachable {

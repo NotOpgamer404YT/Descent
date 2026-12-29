@@ -96,7 +96,9 @@ impl Tool for OpenApplicationTool {
             descent_automation::discovery::discover(&query, &std::collections::HashMap::new())
         })
         .await
-        .unwrap_or_else(|_| Resolution::NotFound { query: app_raw.clone() });
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or(Resolution::NotFound { query: app_raw.clone() });
         let _ = &automation;
 
         match resolution {
