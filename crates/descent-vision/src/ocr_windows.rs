@@ -14,7 +14,7 @@ mod imp {
         // Feed the PNG bytes through an in-memory stream -> SoftwareBitmap.
         let stream = InMemoryRandomAccessStream::new()
             .map_err(|e| VisionError::OcrUnavailable(format!("stream: {e}")))?;
-        let writer = DataWriter::new(stream.clone())
+        let writer = DataWriter::CreateDataWriter(&stream)
             .map_err(|e| VisionError::OcrUnavailable(format!("writer: {e}")))?;
         writer
             .WriteBytes(png)
@@ -64,13 +64,13 @@ mod imp {
                             if !text.is_empty() {
                                 text.push(' ');
                             }
-                            text.push_str(&t);
+                            text.push_str(&t.to_string());
                         }
                         if let Ok(rect) = word.BoundingRect() {
-                            min_x = min_x.min(rect.X);
-                            min_y = min_y.min(rect.Y);
-                            max_x = max_x.max(rect.X + rect.Width);
-                            max_y = max_y.max(rect.Y + rect.Height);
+                            min_x = min_x.min(rect.X as f64);
+                            min_y = min_y.min(rect.Y as f64);
+                            max_x = max_x.max((rect.X + rect.Width) as f64);
+                            max_y = max_y.max((rect.Y + rect.Height) as f64);
                         }
                     }
                 }
