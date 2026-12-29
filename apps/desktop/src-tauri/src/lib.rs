@@ -781,26 +781,28 @@ async fn run_agent_instruction(
         store.db_path().map_err(|e| e.to_string())?
     };
     let app_handle = state.app.lock().unwrap().clone();
-    tokio::spawn(async move {
+    // The SQLite connection is !Sync, so the agent runs on its own thread
+    // with a current-thread runtime instead of tokio::spawn.
+    std::thread::spawn(move || {
         let Ok(bg_store) = Store::open(&db_path) else {
             return;
         };
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
         let emit_app = app_handle.clone();
-        let _ = executor
-            .run(
-                &bg_store,
-                &registry,
-                &approver,
-                &control,
-                &mut task,
-                plan,
-                move |event| {
+        rt.block_on(async move {
+            let _ = executor
+                .run(&bg_store, &registry, &approver, &control, &mut task, plan, move |event| {
                     if let Some(app) = &emit_app {
                         let _ = app.emit("agent-event", &event);
                     }
-                },
-            )
-            .await;
+                })
+                .await;
+        });
     });
     Ok(record)
 }
