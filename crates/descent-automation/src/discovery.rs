@@ -63,14 +63,29 @@ pub fn builtin_aliases() -> HashMap<String, String> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Resolution {
     /// A matching window is already on screen — focus it.
-    RunningWindow { window_id: i64, title: String, process_name: String },
+    RunningWindow {
+        window_id: i64,
+        title: String,
+        process_name: String,
+    },
     /// The process runs but has no visible window yet.
-    RunningProcess { pid: u32, name: String },
+    RunningProcess {
+        pid: u32,
+        name: String,
+    },
     /// Not running; a validated installed path/shortcut to launch.
-    Launch { path: String, display_name: String, source: String },
+    Launch {
+        path: String,
+        display_name: String,
+        source: String,
+    },
     /// More than one distinct app matches — the user must choose.
-    Ambiguous { candidates: Vec<InstalledApp> },
-    NotFound { query: String },
+    Ambiguous {
+        candidates: Vec<InstalledApp>,
+    },
+    NotFound {
+        query: String,
+    },
 }
 
 fn names_match(query: &str, candidate: &str) -> bool {
@@ -95,9 +110,7 @@ pub fn resolve_from(
     // 1) Running windows.
     let window_matches: Vec<&crate::WindowInfo> = windows
         .iter()
-        .filter(|w| {
-            names_match(&canonical, &w.process_name) || names_match(&canonical, &w.title)
-        })
+        .filter(|w| names_match(&canonical, &w.process_name) || names_match(&canonical, &w.title))
         .collect();
     if let Some(w) = window_matches.first() {
         return Resolution::RunningWindow {
@@ -133,9 +146,7 @@ pub fn resolve_from(
         .collect();
     app_matches.dedup_by(|a, b| a.exe_path == b.exe_path);
     match app_matches.len() {
-        0 => Resolution::NotFound {
-            query: canonical,
-        },
+        0 => Resolution::NotFound { query: canonical },
         1 => {
             let app = app_matches.into_iter().next().unwrap();
             Resolution::Launch {
@@ -251,17 +262,32 @@ mod imp {
         // re-implemented with RegOpenKeyExW below for the two key families.
         let mut apps = Vec::new();
         for (root_name, sub) in [
-            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
-            ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+            (
+                "HKLM",
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            ),
+            (
+                "HKCU",
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            ),
         ] {
             for app in enum_app_paths(root_name, sub) {
                 apps.push(app);
             }
         }
         for (root_name, sub) in [
-            ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-            ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-            ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (
+                "HKLM",
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
+            (
+                "HKLM",
+                r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
+            (
+                "HKCU",
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            ),
         ] {
             for app in enum_uninstall(root_name, sub) {
                 apps.push(app);
@@ -270,11 +296,11 @@ mod imp {
         apps
     }
 
+    use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
         HKEY_LOCAL_MACHINE, KEY_READ,
     };
-    use windows::core::{PCWSTR, PWSTR};
 
     fn root_key(name: &str) -> HKEY {
         if name == "HKCU" {
@@ -287,9 +313,7 @@ mod imp {
     fn open_key(root: HKEY, sub: &str) -> Option<HKEY> {
         let wide: Vec<u16> = sub.encode_utf16().chain([0]).collect();
         let mut key = HKEY::default();
-        let rc = unsafe {
-            RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut key)
-        };
+        let rc = unsafe { RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut key) };
         if rc.is_ok() {
             Some(key)
         } else {
@@ -534,8 +558,16 @@ mod tests {
     #[test]
     fn ambiguity_is_reported_not_guessed() {
         let installed = vec![
-            InstalledApp { name: "Code".into(), exe_path: Some("C:\\a\\Code.exe".into()), source: "registry".into() },
-            InstalledApp { name: "Code - Insiders".into(), exe_path: Some("C:\\b\\Code - Insiders.exe".into()), source: "registry".into() },
+            InstalledApp {
+                name: "Code".into(),
+                exe_path: Some("C:\\a\\Code.exe".into()),
+                source: "registry".into(),
+            },
+            InstalledApp {
+                name: "Code - Insiders".into(),
+                exe_path: Some("C:\\b\\Code - Insiders.exe".into()),
+                source: "registry".into(),
+            },
         ];
         // "code" normalises and matches both names by containment.
         let r = resolve_from("code", &HashMap::new(), &[], &[], &installed);
@@ -544,7 +576,13 @@ mod tests {
 
     #[test]
     fn missing_app_is_not_found() {
-        let r = resolve_from("definitely-not-installed-xyz", &builtin_aliases(), &[], &[], &[]);
+        let r = resolve_from(
+            "definitely-not-installed-xyz",
+            &builtin_aliases(),
+            &[],
+            &[],
+            &[],
+        );
         assert!(matches!(r, Resolution::NotFound { .. }));
     }
 }

@@ -46,7 +46,8 @@ impl ProviderSettings {
         match self.provider {
             ProviderId::Custom => {
                 let ep = self.endpoint.clone().unwrap_or_default();
-                let validated = validate_endpoint(&ep).map_err(|e| AiError::Config(e.to_string()))?;
+                let validated =
+                    validate_endpoint(&ep).map_err(|e| AiError::Config(e.to_string()))?;
                 Ok(normalize_openai_base(&validated))
             }
             _ => {
@@ -92,7 +93,6 @@ impl ProviderSettings {
         }
     }
 }
-
 
 /// Normalise an OpenAI-compatible base URL: users paste everything from
 /// `http://localhost:11434` to `http://localhost:1234/v1/`. Requests are
@@ -215,14 +215,9 @@ impl AiClient {
         }
     }
 
-
     /// Connection manager probe for local runtimes (also works for cloud):
     /// checks reachability, lists models and verifies the selected one.
-    pub async fn probe_connection(
-        &self,
-        settings: &ProviderSettings,
-        api_key: &str,
-    ) -> LocalProbe {
+    pub async fn probe_connection(&self, settings: &ProviderSettings, api_key: &str) -> LocalProbe {
         let endpoint = settings.base_url().unwrap_or_default();
         let started = std::time::Instant::now();
         let short = reqwest::Client::builder()
@@ -861,29 +856,69 @@ mod tests {
 
     #[test]
     fn endpoint_normalization_and_vision_detection() {
-        assert_eq!(normalize_openai_base("http://localhost:11434"), "http://localhost:11434/v1");
-        assert_eq!(normalize_openai_base("http://localhost:1234/v1/"), "http://localhost:1234/v1");
-        assert_eq!(normalize_openai_base("https://api.groq.com/openai/v1"), "https://api.groq.com/openai/v1");
-        let text_only = ProviderSettings { provider: ProviderId::Ollama, model: "Qwen2.5:7b".into(), endpoint: None };
+        assert_eq!(
+            normalize_openai_base("http://localhost:11434"),
+            "http://localhost:11434/v1"
+        );
+        assert_eq!(
+            normalize_openai_base("http://localhost:1234/v1/"),
+            "http://localhost:1234/v1"
+        );
+        assert_eq!(
+            normalize_openai_base("https://api.groq.com/openai/v1"),
+            "https://api.groq.com/openai/v1"
+        );
+        let text_only = ProviderSettings {
+            provider: ProviderId::Ollama,
+            model: "Qwen2.5:7b".into(),
+            endpoint: None,
+        };
         assert!(!model_supports_vision(&text_only, None));
-        let vl = ProviderSettings { provider: ProviderId::Ollama, model: "Qwen2.5-vl:7b".into(), endpoint: None };
+        let vl = ProviderSettings {
+            provider: ProviderId::Ollama,
+            model: "Qwen2.5-vl:7b".into(),
+            endpoint: None,
+        };
         assert!(model_supports_vision(&vl, None));
         // base_url adds /v1 for bare local endpoints
-        let bare = ProviderSettings { provider: ProviderId::LmStudio, model: "m".into(), endpoint: Some("http://localhost:1234".into()) };
+        let bare = ProviderSettings {
+            provider: ProviderId::LmStudio,
+            model: "m".into(),
+            endpoint: Some("http://localhost:1234".into()),
+        };
         assert_eq!(bare.base_url().unwrap(), "http://localhost:1234/v1");
     }
 
     #[tokio::test]
     async fn probe_reports_unreachable_and_model_unavailable() {
         // Nothing listens here: connection refused must be classified, not a raw network error.
-        let s = ProviderSettings { provider: ProviderId::LlamaCpp, model: "my-model".into(), endpoint: Some("http://127.0.0.1:9/v1".into()) };
+        let s = ProviderSettings {
+            provider: ProviderId::LlamaCpp,
+            model: "my-model".into(),
+            endpoint: Some("http://127.0.0.1:9/v1".into()),
+        };
         let probe = AiClient::new().probe_connection(&s, "").await;
         assert!(!probe.reachable);
         assert!(probe.suggestion.unwrap().contains("llama-server"));
 
         let url = mock_server("{\"data\":[{\"id\":\"other-model\"}]}", 200);
-        let s2 = ProviderSettings { provider: ProviderId::Ollama, model: "missing-model".into(), endpoint: Some(url) };
-        let err = AiClient::new().chat(&s2, "", "sys", &[ChatMessage { role: "user".into(), content: "hi".into() }]).await.unwrap_err();
+        let s2 = ProviderSettings {
+            provider: ProviderId::Ollama,
+            model: "missing-model".into(),
+            endpoint: Some(url),
+        };
+        let err = AiClient::new()
+            .chat(
+                &s2,
+                "",
+                "sys",
+                &[ChatMessage {
+                    role: "user".into(),
+                    content: "hi".into(),
+                }],
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, AiError::ModelUnavailable { .. }), "{err}");
     }
 

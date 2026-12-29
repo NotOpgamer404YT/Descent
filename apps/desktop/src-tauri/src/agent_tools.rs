@@ -98,7 +98,9 @@ impl Tool for OpenApplicationTool {
         .await
         .ok()
         .and_then(|r| r.ok())
-        .unwrap_or(Resolution::NotFound { query: app_raw.clone() });
+        .unwrap_or(Resolution::NotFound {
+            query: app_raw.clone(),
+        });
         let _ = &automation;
 
         match resolution {
@@ -489,16 +491,19 @@ impl Tool for DoubleClickTool {
         ) else {
             return err("Missing 'x'/'y'.");
         };
-        match self.0.automation.move_mouse(x as i32, y as i32).and_then(|_| {
-            self.0.automation.click(MouseButton::Left)?;
-            self.0.automation.click(MouseButton::Left)
-        }) {
+        match self
+            .0
+            .automation
+            .move_mouse(x as i32, y as i32)
+            .and_then(|_| {
+                self.0.automation.click(MouseButton::Left)?;
+                self.0.automation.click(MouseButton::Left)
+            }) {
             Ok(()) => ok(format!("Double-clicked at ({x}, {y})."), false),
             Err(e) => err(e.to_string()),
         }
     }
 }
-
 
 pub struct CaptureScreenTool(pub Arc<Ctx>);
 #[async_trait::async_trait]

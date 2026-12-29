@@ -260,7 +260,9 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{focus_element, inspect_active_window, invoke, read_value, set_value, type_into_element};
+pub use imp::{
+    focus_element, inspect_active_window, invoke, read_value, set_value, type_into_element,
+};
 
 #[cfg(not(windows))]
 pub fn inspect_active_window(_d: usize, _l: usize) -> Result<Vec<UiElementInfo>> {

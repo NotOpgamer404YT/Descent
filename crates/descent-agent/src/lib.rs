@@ -258,7 +258,10 @@ pub fn heuristic_plan(instruction: &str) -> Option<Vec<PlanStep>> {
     for sep in [" and write ", " and type "] {
         if let Some(idx) = lower.find(sep) {
             if let Some(steps) = open_steps(&lower[..idx]) {
-                let text = instruction[idx + sep.len()..].trim().trim_matches('"').to_string();
+                let text = instruction[idx + sep.len()..]
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
                 if !text.is_empty() {
                     let mut plan = steps;
                     plan.push(PlanStep {
