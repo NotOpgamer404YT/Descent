@@ -1035,35 +1035,47 @@ async fn provider_connection_test(
         endpoint,
         model,
     };
+    let api_key = if provider_id.requires_api_key() {
+        state
+            .store
+            .get_api_key(provider_id.as_str())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let client = AiClient::new().map_err(to_err)?;
     if provider_id.is_local() {
-        let client = AiClient::new().map_err(to_err)?;
-        let probe = client.probe_connection(&settings).await;
+        let probe = client.probe_connection(&settings, &api_key).await;
+        let error_kind = if probe.reachable {
+            if probe.selected_model_available == Some(false) {
+                Some("model_unavailable")
+            } else {
+                None
+            }
+        } else {
+            Some("connection_refused")
+        };
         return Ok(serde_json::json!({
             "reachable": probe.reachable,
-            "model_available": probe.model_available,
+            "model_available": probe.selected_model_available,
             "endpoint": probe.endpoint,
             "latency_ms": probe.latency_ms,
-            "error_kind": probe.error_kind,
-            "detail": probe.detail,
-            "troubleshooting": probe.troubleshooting,
+            "error_kind": error_kind,
+            "detail": probe.error.unwrap_or_else(|| "The local runtime responded and listed its models.".to_string()),
+            "troubleshooting": probe.suggestion.unwrap_or_default(),
         }));
     }
-    let api_key = state
-        .store
-        .get_api_key(provider_id.as_str())
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let client = AiClient::new().map_err(to_err)?;
     // Cloud path: use the real provider validation (models list) so a green
     // result here means the credentials genuinely work.
     let result = client.test_connection(&mut settings, &api_key).await;
     Ok(serde_json::json!({
         "reachable": result.is_ok(),
-        "model_available": result.is_ok(),
+        "model_available": result.as_ref().map(|_| true).unwrap_or(false),
         "endpoint": settings.endpoint,
         "latency_ms": null,
-        "error_kind": if result.is_ok() { null } else { Some("provider_error") },
+        "error_kind": if result.is_ok() { serde_json::Value::Null } else { serde_json::json!("provider_error") },
         "detail": match &result { Ok(()) => "Provider accepted the credentials and listed models.".to_string(), Err(e) => e.to_string() },
         "troubleshooting": if result.is_ok() { "" } else { "Check the API key in Windows Credential Manager and the endpoint. Cloud providers need internet access; local runtimes never use this path." },
     }))

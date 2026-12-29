@@ -172,12 +172,12 @@ impl<'a> VisionService<'a> {
         consent: &ConsentGrant,
         now_unix: i64,
     ) -> Result<Vec<u8>, VisionError> {
-        if !consent.valid(now_unix) {
+        if !consent.is_fresh(now_unix) {
             return Err(VisionError::ConsentRequired);
         }
         self.automation
             .capture_active_window_png()
-            .map_err(|e| VisionError::Capture(e.to_string()))
+            .map_err(|e| VisionError::Automation(e.to_string()))
     }
 
     pub fn capture(&self, consent: &ConsentGrant, now_unix: i64) -> Result<Vec<u8>, VisionError> {
@@ -202,7 +202,7 @@ impl<'a> VisionService<'a> {
         // Honest capability gating: never send a screenshot to a model that
         // cannot see it. Text-only models get an OCR-based explanation of
         // what is visible instead of a silent failure or a fake answer.
-        if !descent_ai::AiClient::model_supports_vision(&settings.provider, &settings.model) {
+        if !descent_ai::model_supports_vision(settings, None) {
             let ocr_text = match self.ocr_primary(consent, now_unix) {
                 Ok(regions) if !regions.is_empty() => regions
                     .iter()
