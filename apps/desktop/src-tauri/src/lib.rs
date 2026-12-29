@@ -11,7 +11,7 @@ use descent_storage::{
 };
 mod agent_tools;
 
-use descent_agent::{AgentEvent, Approver, Executor, RunControl, Task as AgentTask};
+use descent_agent::{Approver, Executor, RunControl, Task as AgentTask};
 use descent_automation::{ComputerControl, DesktopAutomation};
 use descent_permissions::{Category, CategoryMode, EmergencyStop, Policy};
 use descent_vision::base64_encode;
