@@ -1073,7 +1073,7 @@ async fn provider_connection_test(
     }
     // Cloud path: use the real provider validation (models list) so a green
     // result here means the credentials genuinely work.
-    let result = client.test_connection(&mut settings, &api_key).await;
+    let result = client.test_connection(&settings, &api_key).await;
     Ok(serde_json::json!({
         "reachable": result.is_ok(),
         "model_available": result.as_ref().map(|_| true).unwrap_or(false),
