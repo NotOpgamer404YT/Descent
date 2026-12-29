@@ -130,7 +130,8 @@ impl Policy {
     pub fn decide(&self, cap: Capability, emergency_stopped: bool) -> Decision {
         if emergency_stopped {
             return Decision::Deny {
-                reason: "Emergency stop is active. Resume it from the Computer page to continue.".into(),
+                reason: "Emergency stop is active. Resume it from the Computer page to continue."
+                    .into(),
             };
         }
         // Hard rule: consequential actions always require a human, and an

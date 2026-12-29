@@ -71,7 +71,11 @@ pub trait ComputerControl: Send + Sync {
 /// routes launches through a shell.
 pub fn validate_executable(raw: &str) -> Result<String> {
     let exe = raw.trim();
-    if exe.is_empty() || exe.chars().any(|c| ";&|><`$\"'".contains(c) || c.is_control()) {
+    if exe.is_empty()
+        || exe
+            .chars()
+            .any(|c| ";&|><`$\"'".contains(c) || c.is_control())
+    {
         return Err(AutomationError::InvalidInput(format!(
             "Refusing to launch '{exe}': use a program name or absolute .exe path, without shell syntax."
         )));
@@ -209,7 +213,10 @@ mod platform {
                     "A key combination needs 1–4 keys.".into(),
                 ));
             }
-            let parsed: Vec<Key> = keys.iter().map(|k| key_from_name(k)).collect::<Result<_>>()?;
+            let parsed: Vec<Key> = keys
+                .iter()
+                .map(|k| key_from_name(k))
+                .collect::<Result<_>>()?;
             let mut e = enigo()?;
             for k in &parsed[..parsed.len().saturating_sub(1)] {
                 e.key(*k, Direction::Press)
@@ -276,8 +283,7 @@ mod platform {
     fn cursor_position_impl() -> Result<(i32, i32)> {
         unsafe {
             let mut pt = POINT::default();
-            GetCursorPos(&mut pt)
-                .map_err(|e| AutomationError::Platform(format!("cursor: {e}")))?;
+            GetCursorPos(&mut pt).map_err(|e| AutomationError::Platform(format!("cursor: {e}")))?;
             Ok((pt.x, pt.y))
         }
     }
@@ -307,11 +313,8 @@ mod platform {
         unsafe {
             let fg = GetForegroundWindow();
             let mut ctx: (Vec<WindowInfo>, i64) = (Vec::new(), fg.0 as i64);
-            EnumWindows(
-                Some(enum_cb),
-                LPARAM(&mut ctx as *mut _ as isize),
-            )
-            .map_err(|e| AutomationError::Platform(format!("EnumWindows: {e}")))?;
+            EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut _ as isize))
+                .map_err(|e| AutomationError::Platform(format!("EnumWindows: {e}")))?;
             Ok(ctx.0)
         }
     }

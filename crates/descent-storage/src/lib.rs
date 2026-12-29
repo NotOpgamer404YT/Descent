@@ -426,7 +426,6 @@ impl Store {
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentTaskRecord {
     pub id: String,
@@ -478,12 +477,19 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![limit], |r| {
             Ok(AgentTaskRecord {
-                id: r.get(0)?, instruction: r.get(1)?, status: r.get(2)?, plan_json: r.get(3)?,
-                current_step: r.get(4)?, error: r.get(5)?, result: r.get(6)?,
-                created_at: parse_ts(&r.get::<_, String>(7)?), updated_at: parse_ts(&r.get::<_, String>(8)?),
+                id: r.get(0)?,
+                instruction: r.get(1)?,
+                status: r.get(2)?,
+                plan_json: r.get(3)?,
+                current_step: r.get(4)?,
+                error: r.get(5)?,
+                result: r.get(6)?,
+                created_at: parse_ts(&r.get::<_, String>(7)?),
+                updated_at: parse_ts(&r.get::<_, String>(8)?),
             })
         })?;
-        rows.collect::<std::result::Result<_, _>>().map_err(StorageError::from)
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn record_tool_execution(&self, rec: &ToolExecutionRecord) -> Result<()> {
@@ -500,17 +506,27 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![limit], |r| {
             Ok(ToolExecutionRecord {
-                id: r.get(0)?, task_id: r.get(1)?, tool: r.get(2)?, capability: r.get(3)?, decision: r.get(4)?,
-                success: r.get::<_, i64>(5)? != 0, detail: r.get(6)?, created_at: parse_ts(&r.get::<_, String>(7)?),
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                tool: r.get(2)?,
+                capability: r.get(3)?,
+                decision: r.get(4)?,
+                success: r.get::<_, i64>(5)? != 0,
+                detail: r.get(6)?,
+                created_at: parse_ts(&r.get::<_, String>(7)?),
             })
         })?;
-        rows.collect::<std::result::Result<_, _>>().map_err(StorageError::from)
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn get_permissions_json(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT category, mode FROM automation_permissions")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT category, mode FROM automation_permissions")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        rows.collect::<std::result::Result<_, _>>().map_err(StorageError::from)
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn set_permission_mode(&self, category: &str, mode: &str) -> Result<()> {
@@ -639,10 +655,19 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert!(store.schema_version().unwrap() >= 2);
         let now = Utc::now();
-        store.save_agent_task(&AgentTaskRecord {
-            id: "t1".into(), instruction: "open notepad".into(), status: "planning".into(),
-            plan_json: "[]".into(), current_step: 0, error: None, result: None, created_at: now, updated_at: now,
-        }).unwrap();
+        store
+            .save_agent_task(&AgentTaskRecord {
+                id: "t1".into(),
+                instruction: "open notepad".into(),
+                status: "planning".into(),
+                plan_json: "[]".into(),
+                current_step: 0,
+                error: None,
+                result: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
         assert_eq!(store.list_agent_tasks(10).unwrap().len(), 1);
         store.set_permission_mode("basic", "allow").unwrap();
         assert_eq!(store.get_permissions_json().unwrap().len(), 1);

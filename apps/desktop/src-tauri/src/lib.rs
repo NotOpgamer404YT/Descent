@@ -50,10 +50,7 @@ impl Approver for DesktopApprover {
         _args: &serde_json::Value,
     ) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.approvals
-            .lock()
-            .unwrap()
-            .insert(task.id.clone(), tx);
+        self.approvals.lock().unwrap().insert(task.id.clone(), tx);
         // The executor has already emitted an ApprovalNeeded event; the UI
         // answers via `resolve_approval`. Auto-deny after 5 minutes.
         tokio::time::timeout(std::time::Duration::from_secs(300), rx)
@@ -424,7 +421,6 @@ fn save_setting(state: State<'_, AppState>, key: String, value: String) -> CmdRe
         .map_err(|e| e.to_string())
 }
 
-
 // ---------------- Phase 1: provider snapshot ----------------
 
 fn provider_snapshot(state: &AppState) -> CmdResult<agent_tools::ProviderSnapshot> {
@@ -465,13 +461,18 @@ async fn send_message_stream(
         snap.username
     );
     let (conversation_id, history) = {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         let conv_id = match &input.conversation_id {
             Some(id) => id.clone(),
-            None => store
-                .create_conversation(input.content.trim())
-                .map_err(|e| e.to_string())?
-                .id,
+            None => {
+                store
+                    .create_conversation(input.content.trim())
+                    .map_err(|e| e.to_string())?
+                    .id
+            }
         };
         store
             .add_message(&conv_id, "user", input.content.trim())
@@ -480,22 +481,37 @@ async fn send_message_stream(
         (
             conv_id,
             msgs.iter()
-                .map(|m| ChatMessage { role: m.role.clone(), content: m.content.clone() })
+                .map(|m| ChatMessage {
+                    role: m.role.clone(),
+                    content: m.content.clone(),
+                })
                 .collect::<Vec<_>>(),
         )
     };
     let reply = state
         .ai
-        .chat_stream(&snap.settings, &snap.api_key, &system, &history, &mut |tok| {
-            let _ = on_token.send(tok);
-        })
+        .chat_stream(
+            &snap.settings,
+            &snap.api_key,
+            &system,
+            &history,
+            &mut |tok| {
+                let _ = on_token.send(tok);
+            },
+        )
         .await
         .map_err(|e| e.to_string())?;
-    let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "storage locked".to_string())?;
     store
         .add_message(&conversation_id, "assistant", &reply)
         .map_err(|e| e.to_string())?;
-    Ok(SendMessageResult { conversation_id, reply })
+    Ok(SendMessageResult {
+        conversation_id,
+        reply,
+    })
 }
 
 // ---------------- Phase 1: computer ----------------
@@ -512,10 +528,16 @@ pub struct ComputerInfo {
 #[tauri::command]
 fn get_computer_info(state: State<'_, AppState>) -> CmdResult<ComputerInfo> {
     Ok(ComputerInfo {
-        active_window: state.automation.active_window().map_err(|e| e.to_string())?,
+        active_window: state
+            .automation
+            .active_window()
+            .map_err(|e| e.to_string())?,
         windows: state.automation.list_windows().map_err(|e| e.to_string())?,
         monitors: state.automation.monitors().map_err(|e| e.to_string())?,
-        cursor: state.automation.cursor_position().map_err(|e| e.to_string())?,
+        cursor: state
+            .automation
+            .cursor_position()
+            .map_err(|e| e.to_string())?,
         emergency_stopped: state.emergency.is_stopped(),
     })
 }
@@ -529,17 +551,17 @@ fn capture_screen_preview(state: State<'_, AppState>) -> CmdResult<String> {
         .capture_primary_png()
         .map_err(|e| e.to_string())?;
     {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         let _ = store.log_activity("screenshot", "User captured a screen preview");
     }
     Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
 }
 
 #[tauri::command]
-async fn ask_about_screen(
-    state: State<'_, AppState>,
-    question: String,
-) -> CmdResult<String> {
+async fn ask_about_screen(state: State<'_, AppState>, question: String) -> CmdResult<String> {
     let snap = provider_snapshot(&state)?;
     let svc = descent_vision::VisionService::new(&*state.automation);
     let now = chrono::Utc::now().timestamp();
@@ -585,7 +607,10 @@ fn parse_mode(s: &str) -> CmdResult<CategoryMode> {
 
 #[tauri::command]
 fn get_policy(state: State<'_, AppState>) -> CmdResult<PolicyView> {
-    let p = state.policy.lock().map_err(|_| "policy locked".to_string())?;
+    let p = state
+        .policy
+        .lock()
+        .map_err(|_| "policy locked".to_string())?;
     Ok(PolicyView {
         basic: mode_name(p.mode_of(Category::Basic)),
         standard: mode_name(p.mode_of(Category::Standard)),
@@ -608,7 +633,10 @@ fn set_policy_mode(
     };
     let m = parse_mode(&mode)?;
     {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         store
             .set_permission_mode(&category, &mode)
             .map_err(|e| e.to_string())?;
@@ -633,7 +661,10 @@ async fn run_agent_instruction(
     }
     let mut task = AgentTask::new(instruction.trim());
     {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         store
             .save_agent_task(&task.to_record())
             .map_err(|e| e.to_string())?;
@@ -695,7 +726,10 @@ async fn run_agent_instruction(
     // The store is not Sync-shared across the spawn; open a second handle to
     // the same database file for the background task.
     let db_path = {
-        let store = state.store.lock().map_err(|_| "storage locked".to_string())?;
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "storage locked".to_string())?;
         store.db_path().map_err(|e| e.to_string())?
     };
     let app_handle = state.app.lock().unwrap().clone();
@@ -724,11 +758,7 @@ async fn run_agent_instruction(
 }
 
 #[tauri::command]
-fn resolve_approval(
-    state: State<'_, AppState>,
-    task_id: String,
-    approved: bool,
-) -> CmdResult<()> {
+fn resolve_approval(state: State<'_, AppState>, task_id: String, approved: bool) -> CmdResult<()> {
     if let Some(tx) = state.approvals.lock().unwrap().remove(&task_id) {
         let _ = tx.send(approved);
         Ok(())
@@ -815,7 +845,12 @@ fn list_tool_executions(
 
 #[tauri::command]
 fn voice_start_listening(state: State<'_, AppState>) -> CmdResult<String> {
-    state.voice.lock().unwrap().start_listening().map_err(|e| e.to_string())?;
+    state
+        .voice
+        .lock()
+        .unwrap()
+        .start_listening()
+        .map_err(|e| e.to_string())?;
     match state.recorder.lock().unwrap().start() {
         Ok(()) => Ok("listening".into()),
         Err(e) => {
@@ -827,8 +862,18 @@ fn voice_start_listening(state: State<'_, AppState>) -> CmdResult<String> {
 
 #[tauri::command]
 async fn voice_stop_and_transcribe(state: State<'_, AppState>) -> CmdResult<String> {
-    state.voice.lock().unwrap().stop_listening().map_err(|e| e.to_string())?;
-    let audio = state.recorder.lock().unwrap().stop().map_err(|e| e.to_string())?;
+    state
+        .voice
+        .lock()
+        .unwrap()
+        .stop_listening()
+        .map_err(|e| e.to_string())?;
+    let audio = state
+        .recorder
+        .lock()
+        .unwrap()
+        .stop()
+        .map_err(|e| e.to_string())?;
     let snap = provider_snapshot(&state)?;
     let text = state
         .ai
@@ -850,7 +895,12 @@ async fn speak_text(state: State<'_, AppState>, text: String) -> CmdResult<()> {
     if !prefs.tts_enabled {
         return Err("Text-to-speech is disabled in Settings.".into());
     }
-    state.voice.lock().unwrap().begin_speaking().map_err(|e| e.to_string())?;
+    state
+        .voice
+        .lock()
+        .unwrap()
+        .begin_speaking()
+        .map_err(|e| e.to_string())?;
     let speaker = state.speaker.clone();
     let spoken = text.clone();
     let result = tokio::task::spawn_blocking(move || speaker.speak(&spoken, prefs.tts_rate))

@@ -236,7 +236,6 @@ impl AiClient {
     }
 }
 
-
 impl AiClient {
     /// Streaming chat. OpenAI-compatible providers stream real SSE tokens;
     /// Anthropic/Gemini fall back to one chunk (still delivered via on_token).
@@ -248,7 +247,10 @@ impl AiClient {
         history: &[ChatMessage],
         on_token: &mut (dyn FnMut(String) + Send),
     ) -> Result<String, AiError> {
-        if matches!(settings.provider, ProviderId::Anthropic | ProviderId::Gemini) {
+        if matches!(
+            settings.provider,
+            ProviderId::Anthropic | ProviderId::Gemini
+        ) {
             let full = self.chat(settings, api_key, system_prompt, history).await?;
             on_token(full.clone());
             return Ok(full);
@@ -257,11 +259,19 @@ impl AiClient {
         let base = settings.base_url()?;
         let model = settings.effective_model();
         let mut messages = vec![serde_json::json!({"role":"system","content":system_prompt})];
-        messages.extend(history.iter().map(|m| serde_json::json!({"role": m.role, "content": m.content})));
-        let resp = self.http.post(format!("{base}/chat/completions"))
+        messages.extend(
+            history
+                .iter()
+                .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
+        );
+        let resp = self
+            .http
+            .post(format!("{base}/chat/completions"))
             .bearer_auth(api_key)
             .json(&serde_json::json!({"model": model, "messages": messages, "stream": true}))
-            .send().await.map_err(map_reqwest_err)?;
+            .send()
+            .await
+            .map_err(map_reqwest_err)?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -278,7 +288,9 @@ impl AiClient {
                 buffer.drain(..=idx);
                 if let Some(data) = line.strip_prefix("data:") {
                     let data = data.trim();
-                    if data == "[DONE]" { continue; }
+                    if data == "[DONE]" {
+                        continue;
+                    }
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
                         if let Some(tok) = v["choices"][0]["delta"]["content"].as_str() {
                             full.push_str(tok);
@@ -289,7 +301,10 @@ impl AiClient {
             }
         }
         if full.is_empty() {
-            return Err(AiError::Provider { status: 200, message: "Provider returned an empty stream.".into() });
+            return Err(AiError::Provider {
+                status: 200,
+                message: "Provider returned an empty stream.".into(),
+            });
         }
         Ok(full)
     }
@@ -338,7 +353,8 @@ impl AiClient {
         }
         let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
         extract_text(settings.provider, &v).ok_or_else(|| AiError::Provider {
-            status: 200, message: "Provider returned an unexpected vision response.".into(),
+            status: 200,
+            message: "Provider returned an unexpected vision response.".into(),
         })
     }
 
@@ -349,7 +365,10 @@ impl AiClient {
         api_key: &str,
         wav_bytes: Vec<u8>,
     ) -> Result<String, AiError> {
-        if matches!(settings.provider, ProviderId::Anthropic | ProviderId::Gemini) {
+        if matches!(
+            settings.provider,
+            ProviderId::Anthropic | ProviderId::Gemini
+        ) {
             return Err(AiError::Config(format!(
                 "{} does not offer a Whisper-compatible transcription endpoint in Descent yet. Configure OpenAI, Groq or a custom endpoint for voice input.",
                 settings.provider.display_name()
@@ -367,18 +386,27 @@ impl AiClient {
         let form = reqwest::multipart::Form::new()
             .part("file", part)
             .text("model", model.to_string());
-        let resp = self.http.post(format!("{base}/audio/transcriptions"))
-            .bearer_auth(api_key).multipart(form)
-            .send().await.map_err(map_reqwest_err)?;
+        let resp = self
+            .http
+            .post(format!("{base}/audio/transcriptions"))
+            .bearer_auth(api_key)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(map_reqwest_err)?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
             return Err(Self::map_status(status, body));
         }
         let v: serde_json::Value = resp.json().await.map_err(map_reqwest_err)?;
-        v["text"].as_str().map(|s| s.to_string()).ok_or_else(|| AiError::Provider {
-            status: 200, message: "Transcription response had no text.".into(),
-        })
+        v["text"]
+            .as_str()
+            .map(|s| s.to_string())
+            .ok_or_else(|| AiError::Provider {
+                status: 200,
+                message: "Transcription response had no text.".into(),
+            })
     }
 }
 

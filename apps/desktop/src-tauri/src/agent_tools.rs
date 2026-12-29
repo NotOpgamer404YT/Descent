@@ -3,10 +3,10 @@
 //! never by assuming success.
 
 use descent_agent::{Tool, ToolOutcome};
+use descent_ai::ProviderSettings;
 use descent_automation::{ComputerControl, DesktopAutomation, MouseButton};
 use descent_permissions::Capability;
 use descent_vision::{ConsentGrant, VisionService};
-use descent_ai::ProviderSettings;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -22,13 +22,23 @@ pub struct Ctx {
 }
 
 fn err(detail: impl Into<String>) -> ToolOutcome {
-    ToolOutcome { success: false, detail: detail.into(), verified: false }
+    ToolOutcome {
+        success: false,
+        detail: detail.into(),
+        verified: false,
+    }
 }
 fn ok(detail: impl Into<String>, verified: bool) -> ToolOutcome {
-    ToolOutcome { success: true, detail: detail.into(), verified }
+    ToolOutcome {
+        success: true,
+        detail: detail.into(),
+        verified,
+    }
 }
 fn arg_str(args: &serde_json::Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 const APP_ALIASES: &[(&str, &str)] = &[
@@ -51,24 +61,41 @@ const APP_ALIASES: &[(&str, &str)] = &[
 pub struct OpenApplicationTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for OpenApplicationTool {
-    fn name(&self) -> &'static str { "open_application" }
-    fn description(&self) -> &'static str { "Open a Windows application. args: {app: string} e.g. notepad, calculator, chrome, or an installed program name / .exe path." }
-    fn capability(&self) -> Capability { Capability::OpenApplication }
-    fn retry_safe(&self) -> bool { true }
+    fn name(&self) -> &'static str {
+        "open_application"
+    }
+    fn description(&self) -> &'static str {
+        "Open a Windows application. args: {app: string} e.g. notepad, calculator, chrome, or an installed program name / .exe path."
+    }
+    fn capability(&self) -> Capability {
+        Capability::OpenApplication
+    }
+    fn retry_safe(&self) -> bool {
+        true
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(app_raw) = arg_str(args, "app") else { return err("Missing 'app'."); };
+        let Some(app_raw) = arg_str(args, "app") else {
+            return err("Missing 'app'.");
+        };
         let app_l = app_raw.to_lowercase();
         // Web destinations open in the default browser, not as fake "apps".
         if app_l.contains("instagram") || app_l.contains("youtube") || app_l.contains("http") {
-            let url = if app_l.starts_with("http") { app_raw.clone() }
-                else if app_l.contains("instagram") { "https://www.instagram.com".to_string() }
-                else { "https://www.youtube.com".to_string() };
+            let url = if app_l.starts_with("http") {
+                app_raw.clone()
+            } else if app_l.contains("instagram") {
+                "https://www.instagram.com".to_string()
+            } else {
+                "https://www.youtube.com".to_string()
+            };
             return match open::that(&url) {
                 Ok(()) => ok(format!("Opened {url} in the default browser."), false),
                 Err(e) => err(format!("Could not open browser: {e}")),
             };
         }
-        let exe = APP_ALIASES.iter().find(|(n, _)| *n == app_l).map(|(_, e)| e.to_string());
+        let exe = APP_ALIASES
+            .iter()
+            .find(|(n, _)| *n == app_l)
+            .map(|(_, e)| e.to_string());
         if exe.as_deref() == Some("ms-settings:") {
             return match open::that("ms-settings:") {
                 Ok(()) => ok("Opened Windows Settings.".to_string(), false),
@@ -76,16 +103,29 @@ impl Tool for OpenApplicationTool {
             };
         }
         let target = exe.unwrap_or_else(|| {
-            if app_l.ends_with(".exe") { app_raw.clone() } else { format!("{app_raw}.exe") }
+            if app_l.ends_with(".exe") {
+                app_raw.clone()
+            } else {
+                format!("{app_raw}.exe")
+            }
         });
         match self.0.automation.launch_application(&target, &[]) {
             Ok(pid) => {
                 tokio::time::sleep(std::time::Duration::from_millis(900)).await;
                 let windows = self.0.automation.list_windows().unwrap_or_default();
                 let needle = app_l.split_whitespace().next().unwrap_or(&app_l);
-                let found = windows.iter().any(|w| w.title.to_lowercase().contains(needle) || w.process_id == pid);
+                let found = windows
+                    .iter()
+                    .any(|w| w.title.to_lowercase().contains(needle) || w.process_id == pid);
                 ok(
-                    format!("Launched {target} (pid {pid}). {}", if found { "A matching window is now visible." } else { "No matching window title was observed yet — it may still be loading." }),
+                    format!(
+                        "Launched {target} (pid {pid}). {}",
+                        if found {
+                            "A matching window is now visible."
+                        } else {
+                            "No matching window title was observed yet — it may still be loading."
+                        }
+                    ),
                     found,
                 )
             }
@@ -97,13 +137,22 @@ impl Tool for OpenApplicationTool {
 pub struct ListWindowsTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for ListWindowsTool {
-    fn name(&self) -> &'static str { "list_windows" }
-    fn description(&self) -> &'static str { "List visible windows with titles. args: {}" }
-    fn capability(&self) -> Capability { Capability::ReadUi }
+    fn name(&self) -> &'static str {
+        "list_windows"
+    }
+    fn description(&self) -> &'static str {
+        "List visible windows with titles. args: {}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::ReadUi
+    }
     async fn execute(&self, _args: &serde_json::Value) -> ToolOutcome {
         match self.0.automation.list_windows() {
             Ok(ws) => {
-                let titles: Vec<String> = ws.iter().map(|w| format!("#{} {}", w.id, w.title)).collect();
+                let titles: Vec<String> = ws
+                    .iter()
+                    .map(|w| format!("#{} {}", w.id, w.title))
+                    .collect();
                 ok(titles.join("; "), true)
             }
             Err(e) => err(e.to_string()),
@@ -114,25 +163,44 @@ impl Tool for ListWindowsTool {
 pub struct FocusWindowTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for FocusWindowTool {
-    fn name(&self) -> &'static str { "focus_window" }
-    fn description(&self) -> &'static str { "Focus a window by id (from list_windows) or title fragment. args: {window_id?: number, title?: string}" }
-    fn capability(&self) -> Capability { Capability::OpenApplication }
+    fn name(&self) -> &'static str {
+        "focus_window"
+    }
+    fn description(&self) -> &'static str {
+        "Focus a window by id (from list_windows) or title fragment. args: {window_id?: number, title?: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::OpenApplication
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let id = if let Some(id) = args.get("window_id").and_then(|v| v.as_i64()) { id }
-            else if let Some(title) = arg_str(args, "title") {
-                match self.0.automation.list_windows() {
+        let id = if let Some(id) = args.get("window_id").and_then(|v| v.as_i64()) {
+            id
+        } else if let Some(title) = arg_str(args, "title") {
+            match self.0.automation.list_windows() {
                     Ok(ws) => match ws.iter().find(|w| w.title.to_lowercase().contains(&title.to_lowercase())) {
                         Some(w) => w.id,
                         None => return err(format!("No visible window title matches '{title}'. Open it first or check list_windows.")),
                     },
                     Err(e) => return err(e.to_string()),
                 }
-            } else { return err("Provide window_id or title."); };
+        } else {
+            return err("Provide window_id or title.");
+        };
         match self.0.automation.focus_window(id) {
             Ok(()) => {
                 let active = self.0.automation.active_window().ok().flatten();
                 let verified = active.map(|w| w.id == id).unwrap_or(false);
-                ok(format!("Focused window {id}.{}", if verified { " Verified: it is now the active window." } else { "" }), verified)
+                ok(
+                    format!(
+                        "Focused window {id}.{}",
+                        if verified {
+                            " Verified: it is now the active window."
+                        } else {
+                            ""
+                        }
+                    ),
+                    verified,
+                )
             }
             Err(e) => err(e.to_string()),
         }
@@ -142,11 +210,19 @@ impl Tool for FocusWindowTool {
 pub struct TypeTextTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for TypeTextTool {
-    fn name(&self) -> &'static str { "type_text" }
-    fn description(&self) -> &'static str { "Type text into the currently focused control. args: {text: string}" }
-    fn capability(&self) -> Capability { Capability::Keyboard }
+    fn name(&self) -> &'static str {
+        "type_text"
+    }
+    fn description(&self) -> &'static str {
+        "Type text into the currently focused control. args: {text: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Keyboard
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(text) = arg_str(args, "text") else { return err("Missing 'text'."); };
+        let Some(text) = arg_str(args, "text") else {
+            return err("Missing 'text'.");
+        };
         match self.0.automation.type_text(&text) {
             Ok(()) => ok(format!("Typed {} character(s) into the focused control. (Typed text cannot be read back from every app, so this is unverified.)", text.chars().count()), false),
             Err(e) => err(e.to_string()),
@@ -157,14 +233,28 @@ impl Tool for TypeTextTool {
 pub struct PressKeysTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for PressKeysTool {
-    fn name(&self) -> &'static str { "press_keys" }
-    fn description(&self) -> &'static str { "Press a key or shortcut. args: {keys: [\"ctrl\",\"s\"]}" }
-    fn capability(&self) -> Capability { Capability::Keyboard }
+    fn name(&self) -> &'static str {
+        "press_keys"
+    }
+    fn description(&self) -> &'static str {
+        "Press a key or shortcut. args: {keys: [\"ctrl\",\"s\"]}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Keyboard
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let keys: Vec<String> = args.get("keys").and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        let keys: Vec<String> = args
+            .get("keys")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
             .unwrap_or_default();
-        if keys.is_empty() { return err("Provide a non-empty 'keys' array."); }
+        if keys.is_empty() {
+            return err("Provide a non-empty 'keys' array.");
+        }
         match self.0.automation.press_keys(&keys) {
             Ok(()) => ok(format!("Pressed {}.", keys.join("+")), false),
             Err(e) => err(e.to_string()),
@@ -175,14 +265,26 @@ impl Tool for PressKeysTool {
 pub struct ClickAtTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for ClickAtTool {
-    fn name(&self) -> &'static str { "click_at" }
-    fn description(&self) -> &'static str { "Move the mouse to absolute screen coordinates and click. args: {x: number, y: number, button?: \"left\"|\"right\"}" }
-    fn capability(&self) -> Capability { Capability::Mouse }
+    fn name(&self) -> &'static str {
+        "click_at"
+    }
+    fn description(&self) -> &'static str {
+        "Move the mouse to absolute screen coordinates and click. args: {x: number, y: number, button?: \"left\"|\"right\"}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Mouse
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let (Some(x), Some(y)) = (args.get("x").and_then(|v| v.as_i64()), args.get("y").and_then(|v| v.as_i64())) else {
+        let (Some(x), Some(y)) = (
+            args.get("x").and_then(|v| v.as_i64()),
+            args.get("y").and_then(|v| v.as_i64()),
+        ) else {
             return err("Provide numeric x and y.");
         };
-        let button = match arg_str(args, "button").as_deref() { Some("right") => MouseButton::Right, _ => MouseButton::Left };
+        let button = match arg_str(args, "button").as_deref() {
+            Some("right") => MouseButton::Right,
+            _ => MouseButton::Left,
+        };
         let moved = self.0.automation.move_mouse(x as i32, y as i32);
         match moved.and_then(|_| self.0.automation.click(button)) {
             Ok(()) => ok(format!("Clicked at ({x}, {y}). Click effects depend on the target app and are unverified."), false),
@@ -194,9 +296,15 @@ impl Tool for ClickAtTool {
 pub struct ScrollTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for ScrollTool {
-    fn name(&self) -> &'static str { "scroll" }
-    fn description(&self) -> &'static str { "Scroll the mouse wheel. args: {delta: number} (negative = down in most apps, positive = up)" }
-    fn capability(&self) -> Capability { Capability::Mouse }
+    fn name(&self) -> &'static str {
+        "scroll"
+    }
+    fn description(&self) -> &'static str {
+        "Scroll the mouse wheel. args: {delta: number} (negative = down in most apps, positive = up)"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Mouse
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
         let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(-3) as i32;
         match self.0.automation.scroll(delta) {
@@ -209,9 +317,15 @@ impl Tool for ScrollTool {
 pub struct CaptureScreenTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for CaptureScreenTool {
-    fn name(&self) -> &'static str { "see_screen" }
-    fn description(&self) -> &'static str { "Capture the screen and, if args.question is set, ask the vision model about it. Requires the user's screen-capture consent (Basic permission). args: {question?: string}" }
-    fn capability(&self) -> Capability { Capability::CaptureScreen }
+    fn name(&self) -> &'static str {
+        "see_screen"
+    }
+    fn description(&self) -> &'static str {
+        "Capture the screen and, if args.question is set, ask the vision model about it. Requires the user's screen-capture consent (Basic permission). args: {question?: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::CaptureScreen
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
         let Some(provider) = &self.0.provider else {
             return err("No AI provider is configured, so the screenshot cannot be interpreted.");
@@ -220,9 +334,22 @@ impl Tool for CaptureScreenTool {
         let now = chrono::Utc::now().timestamp();
         // Inside an approved agent task, this tool only runs after the
         // permission engine allowed/approved screen capture for this step.
-        let consent = ConsentGrant { approved_at_unix: now, scope: descent_vision::ConsentScope::TaskSession };
+        let consent = ConsentGrant {
+            approved_at_unix: now,
+            scope: descent_vision::ConsentScope::TaskSession,
+        };
         let question = arg_str(args, "question").unwrap_or_else(|| "Describe what is on the screen, including open apps and any visible dialogs or errors.".to_string());
-        match svc.describe_screen(&consent, now, &provider.settings, &provider.api_key, &provider.username, &question).await {
+        match svc
+            .describe_screen(
+                &consent,
+                now,
+                &provider.settings,
+                &provider.api_key,
+                &provider.username,
+                &question,
+            )
+            .await
+        {
             Ok(text) => ok(text, true),
             Err(e) => err(e.to_string()),
         }
@@ -232,11 +359,19 @@ impl Tool for CaptureScreenTool {
 pub struct OpenUrlTool;
 #[async_trait::async_trait]
 impl Tool for OpenUrlTool {
-    fn name(&self) -> &'static str { "open_url" }
-    fn description(&self) -> &'static str { "Open an https URL in the default browser. args: {url: string}" }
-    fn capability(&self) -> Capability { Capability::BrowserNavigation }
+    fn name(&self) -> &'static str {
+        "open_url"
+    }
+    fn description(&self) -> &'static str {
+        "Open an https URL in the default browser. args: {url: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::BrowserNavigation
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(url) = arg_str(args, "url") else { return err("Missing 'url'."); };
+        let Some(url) = arg_str(args, "url") else {
+            return err("Missing 'url'.");
+        };
         if !url.starts_with("https://") {
             return err("Only https:// URLs may be opened.");
         }
@@ -250,15 +385,27 @@ impl Tool for OpenUrlTool {
 pub struct PrepareMessageTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for PrepareMessageTool {
-    fn name(&self) -> &'static str { "prepare_message" }
-    fn description(&self) -> &'static str { "Prepare (but do NOT send) a message: focus the recipient's conversation if open and draft the text for review. args: {recipient: string, text: string}. Sending is a separate, approval-gated step." }
-    fn capability(&self) -> Capability { Capability::ReadUi }
+    fn name(&self) -> &'static str {
+        "prepare_message"
+    }
+    fn description(&self) -> &'static str {
+        "Prepare (but do NOT send) a message: focus the recipient's conversation if open and draft the text for review. args: {recipient: string, text: string}. Sending is a separate, approval-gated step."
+    }
+    fn capability(&self) -> Capability {
+        Capability::ReadUi
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(recipient) = arg_str(args, "recipient") else { return err("Missing 'recipient'."); };
-        let Some(_text) = arg_str(args, "text") else { return err("Missing 'text'."); };
+        let Some(recipient) = arg_str(args, "recipient") else {
+            return err("Missing 'recipient'.");
+        };
+        let Some(_text) = arg_str(args, "text") else {
+            return err("Missing 'text'.");
+        };
         let windows = self.0.automation.list_windows().unwrap_or_default();
-        let matches_found: Vec<&descent_automation::WindowInfo> = windows.iter()
-            .filter(|w| w.title.to_lowercase().contains(&recipient.to_lowercase())).collect();
+        let matches_found: Vec<&descent_automation::WindowInfo> = windows
+            .iter()
+            .filter(|w| w.title.to_lowercase().contains(&recipient.to_lowercase()))
+            .collect();
         match matches_found.len() {
             0 => err(format!("No open conversation window mentions '{recipient}'. Open the chat with {recipient} first so Descent can verify the recipient. If several people share this name, open the exact conversation.")),
             1 => ok(format!("Prepared message for {recipient}. The matching conversation window is '{}'. Nothing has been typed or sent yet — review, then approve the send step.", matches_found[0].title), true),
@@ -270,12 +417,22 @@ impl Tool for PrepareMessageTool {
 pub struct SendPreparedMessageTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for SendPreparedMessageTool {
-    fn name(&self) -> &'static str { "send_prepared_message" }
-    fn description(&self) -> &'static str { "Send a prepared message in the currently focused conversation. Only runs after explicit user approval; the active window title must match the recipient. args: {recipient: string, text: string}" }
-    fn capability(&self) -> Capability { Capability::SendMessage }
+    fn name(&self) -> &'static str {
+        "send_prepared_message"
+    }
+    fn description(&self) -> &'static str {
+        "Send a prepared message in the currently focused conversation. Only runs after explicit user approval; the active window title must match the recipient. args: {recipient: string, text: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::SendMessage
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(recipient) = arg_str(args, "recipient") else { return err("Missing 'recipient'."); };
-        let Some(text) = arg_str(args, "text") else { return err("Missing 'text'."); };
+        let Some(recipient) = arg_str(args, "recipient") else {
+            return err("Missing 'recipient'.");
+        };
+        let Some(text) = arg_str(args, "text") else {
+            return err("Missing 'text'.");
+        };
         // Recipient verification: the focused window must identify the recipient.
         let active = self.0.automation.active_window().ok().flatten();
         let title = active.as_ref().map(|w| w.title.clone()).unwrap_or_default();
@@ -296,14 +453,25 @@ impl Tool for SendPreparedMessageTool {
 pub struct ListFilesTool;
 #[async_trait::async_trait]
 impl Tool for ListFilesTool {
-    fn name(&self) -> &'static str { "list_files" }
-    fn description(&self) -> &'static str { "List files in a directory. args: {path: string}" }
-    fn capability(&self) -> Capability { Capability::FileRead }
+    fn name(&self) -> &'static str {
+        "list_files"
+    }
+    fn description(&self) -> &'static str {
+        "List files in a directory. args: {path: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::FileRead
+    }
     async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-        let Some(path) = arg_str(args, "path") else { return err("Missing 'path'."); };
+        let Some(path) = arg_str(args, "path") else {
+            return err("Missing 'path'.");
+        };
         match std::fs::read_dir(&path) {
             Ok(rd) => {
-                let names: Vec<String> = rd.take(100).filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string())).collect();
+                let names: Vec<String> = rd
+                    .take(100)
+                    .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+                    .collect();
                 ok(names.join(", "), true)
             }
             Err(e) => err(format!("Cannot list '{path}': {e}")),

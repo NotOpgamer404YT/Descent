@@ -198,11 +198,33 @@ impl ToolRegistry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
-    TaskUpdated { task: Task },
-    StepStarted { task_id: String, step: usize, tool: String, purpose: String },
-    ApprovalNeeded { task_id: String, step: usize, tool: String, reason: String, args: serde_json::Value },
-    StepFinished { task_id: String, step: usize, tool: String, success: bool, verified: bool, detail: String },
-    Spoken { text: String },
+    TaskUpdated {
+        task: Task,
+    },
+    StepStarted {
+        task_id: String,
+        step: usize,
+        tool: String,
+        purpose: String,
+    },
+    ApprovalNeeded {
+        task_id: String,
+        step: usize,
+        tool: String,
+        reason: String,
+        args: serde_json::Value,
+    },
+    StepFinished {
+        task_id: String,
+        step: usize,
+        tool: String,
+        success: bool,
+        verified: bool,
+        detail: String,
+    },
+    Spoken {
+        text: String,
+    },
 }
 
 /// Implemented by the desktop layer: shows an approval card and resolves
@@ -244,7 +266,9 @@ pub struct AiPlanner {
 
 impl Default for AiPlanner {
     fn default() -> Self {
-        AiPlanner { ai: AiClient::new() }
+        AiPlanner {
+            ai: AiClient::new(),
+        }
     }
 }
 
@@ -294,8 +318,9 @@ pub fn parse_plan(reply: &str, registry: &ToolRegistry) -> Result<Vec<PlanStep>,
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let steps: Vec<PlanStep> = serde_json::from_str(trimmed)
-        .map_err(|e| AgentError::Planning(format!("Model did not return a valid JSON plan: {e}")))?;
+    let steps: Vec<PlanStep> = serde_json::from_str(trimmed).map_err(|e| {
+        AgentError::Planning(format!("Model did not return a valid JSON plan: {e}"))
+    })?;
     if steps.len() > 25 {
         return Err(AgentError::Planning(
             "Plan exceeds the 25-step safety limit.".into(),
@@ -347,15 +372,14 @@ impl Executor {
         F: FnMut(AgentEvent) + Send,
     {
         task.plan = plan;
-        task.transition(TaskStatus::Planning)
-            .or_else(|_| {
-                // Already planning (created by caller) — accept current state.
-                if task.status == TaskStatus::Planning {
-                    Ok(())
-                } else {
-                    Err(AgentError::Planning("bad state".into()))
-                }
-            })?;
+        task.transition(TaskStatus::Planning).or_else(|_| {
+            // Already planning (created by caller) — accept current state.
+            if task.status == TaskStatus::Planning {
+                Ok(())
+            } else {
+                Err(AgentError::Planning("bad state".into()))
+            }
+        })?;
         persist(store, task)?;
         on_event(AgentEvent::TaskUpdated { task: task.clone() });
         task.transition(TaskStatus::Running)?;
@@ -366,9 +390,7 @@ impl Executor {
             task.current_step = idx;
             // Pause / cancellation are checked before every step.
             loop {
-                if control.cancel.is_cancelled()
-                    || self.emergency.is_stopped()
-                {
+                if control.cancel.is_cancelled() || self.emergency.is_stopped() {
                     task.status = TaskStatus::Cancelled;
                     task.error = Some(if self.emergency.is_stopped() {
                         "Emergency stop activated.".into()
@@ -430,16 +452,28 @@ impl Executor {
                     task.status = TaskStatus::Running;
                     persist(store, task)?;
                     if !approved {
-                        record(store, task, &step, tool.capability(), "denied", false, "User denied approval.");
+                        record(
+                            store,
+                            task,
+                            &step,
+                            tool.capability(),
+                            "denied",
+                            false,
+                            "User denied approval.",
+                        );
                         on_event(AgentEvent::StepFinished {
-                            task_id: task.id.clone(), step: idx, tool: step.tool.clone(),
-                            success: false, verified: false,
+                            task_id: task.id.clone(),
+                            step: idx,
+                            tool: step.tool.clone(),
+                            success: false,
+                            verified: false,
                             detail: "Skipped: user denied approval.".into(),
                         });
                         task.status = TaskStatus::Failed;
                         task.error = Some(format!(
                             "Step {} ({}) was not approved, so the task stopped.",
-                            idx + 1, step.tool
+                            idx + 1,
+                            step.tool
                         ));
                         persist(store, task)?;
                         on_event(AgentEvent::TaskUpdated { task: task.clone() });
@@ -550,27 +584,55 @@ mod tests {
     struct EchoTool;
     #[async_trait::async_trait]
     impl Tool for EchoTool {
-        fn name(&self) -> &'static str { "echo" }
-        fn description(&self) -> &'static str { "echo args" }
-        fn capability(&self) -> Capability { Capability::ReadUi }
+        fn name(&self) -> &'static str {
+            "echo"
+        }
+        fn description(&self) -> &'static str {
+            "echo args"
+        }
+        fn capability(&self) -> Capability {
+            Capability::ReadUi
+        }
         async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
-            ToolOutcome { success: true, detail: format!("echo {args}"), verified: true }
+            ToolOutcome {
+                success: true,
+                detail: format!("echo {args}"),
+                verified: true,
+            }
         }
     }
     struct SendTool;
     #[async_trait::async_trait]
     impl Tool for SendTool {
-        fn name(&self) -> &'static str { "send_message" }
-        fn description(&self) -> &'static str { "send a prepared message" }
-        fn capability(&self) -> Capability { Capability::SendMessage }
+        fn name(&self) -> &'static str {
+            "send_message"
+        }
+        fn description(&self) -> &'static str {
+            "send a prepared message"
+        }
+        fn capability(&self) -> Capability {
+            Capability::SendMessage
+        }
         async fn execute(&self, _args: &serde_json::Value) -> ToolOutcome {
-            ToolOutcome { success: true, detail: "sent".into(), verified: true }
+            ToolOutcome {
+                success: true,
+                detail: "sent".into(),
+                verified: true,
+            }
         }
     }
     struct Approve(bool);
     #[async_trait::async_trait]
     impl Approver for Approve {
-        async fn request_approval(&self, _t: &Task, _s: usize, _r: &str, _a: &serde_json::Value) -> bool { self.0 }
+        async fn request_approval(
+            &self,
+            _t: &Task,
+            _s: usize,
+            _r: &str,
+            _a: &serde_json::Value,
+        ) -> bool {
+            self.0
+        }
     }
 
     fn registry() -> ToolRegistry {
@@ -598,7 +660,12 @@ mod tests {
     fn parse_plan_rejects_unknown_tools() {
         let r = registry();
         assert!(parse_plan(r#"[{"tool":"nuke","args":{}}]"#, &r).is_err());
-        assert_eq!(parse_plan(r#"[{"tool":"echo","args":{}}]"#, &r).unwrap().len(), 1);
+        assert_eq!(
+            parse_plan(r#"[{"tool":"echo","args":{}}]"#, &r)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(parse_plan("not json", &r).is_err());
     }
 
@@ -606,10 +673,25 @@ mod tests {
     async fn executor_runs_and_persists() {
         let store = Store::open_in_memory().unwrap();
         let mut task = Task::new("say hi");
-        let exec = Executor { policy: Policy::default(), emergency: EmergencyStop::default() };
-        exec.run(&store, &registry(), &Approve(true), &RunControl::default(), &mut task,
-            vec![PlanStep { tool: "echo".into(), args: serde_json::json!({}), purpose: "echo".into() }],
-            |_| {}).await.unwrap();
+        let exec = Executor {
+            policy: Policy::default(),
+            emergency: EmergencyStop::default(),
+        };
+        exec.run(
+            &store,
+            &registry(),
+            &Approve(true),
+            &RunControl::default(),
+            &mut task,
+            vec![PlanStep {
+                tool: "echo".into(),
+                args: serde_json::json!({}),
+                purpose: "echo".into(),
+            }],
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(store.list_agent_tasks(10).unwrap().len(), 1);
     }
@@ -618,10 +700,25 @@ mod tests {
     async fn consequential_step_denied_by_user_stops_task() {
         let store = Store::open_in_memory().unwrap();
         let mut task = Task::new("send hi");
-        let exec = Executor { policy: Policy::default(), emergency: EmergencyStop::default() };
-        exec.run(&store, &registry(), &Approve(false), &RunControl::default(), &mut task,
-            vec![PlanStep { tool: "send_message".into(), args: serde_json::json!({}), purpose: "send".into() }],
-            |_| {}).await.unwrap();
+        let exec = Executor {
+            policy: Policy::default(),
+            emergency: EmergencyStop::default(),
+        };
+        exec.run(
+            &store,
+            &registry(),
+            &Approve(false),
+            &RunControl::default(),
+            &mut task,
+            vec![PlanStep {
+                tool: "send_message".into(),
+                args: serde_json::json!({}),
+                purpose: "send".into(),
+            }],
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(task.status, TaskStatus::Failed);
         assert!(task.error.unwrap().contains("not approved"));
     }
@@ -632,10 +729,25 @@ mod tests {
         let mut task = Task::new("x");
         let control = RunControl::default();
         control.cancel.cancel();
-        let exec = Executor { policy: Policy::default(), emergency: EmergencyStop::default() };
-        exec.run(&store, &registry(), &Approve(true), &control, &mut task,
-            vec![PlanStep { tool: "echo".into(), args: serde_json::json!({}), purpose: "e".into() }],
-            |_| {}).await.unwrap();
+        let exec = Executor {
+            policy: Policy::default(),
+            emergency: EmergencyStop::default(),
+        };
+        exec.run(
+            &store,
+            &registry(),
+            &Approve(true),
+            &control,
+            &mut task,
+            vec![PlanStep {
+                tool: "echo".into(),
+                args: serde_json::json!({}),
+                purpose: "e".into(),
+            }],
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(task.status, TaskStatus::Cancelled);
     }
 
@@ -645,10 +757,25 @@ mod tests {
         policy.set_mode(descent_permissions::Category::Basic, CategoryMode::Deny);
         let store = Store::open_in_memory().unwrap();
         let mut task = Task::new("x");
-        let exec = Executor { policy, emergency: EmergencyStop::default() };
-        exec.run(&store, &registry(), &Approve(true), &RunControl::default(), &mut task,
-            vec![PlanStep { tool: "echo".into(), args: serde_json::json!({}), purpose: "e".into() }],
-            |_| {}).await.unwrap();
+        let exec = Executor {
+            policy,
+            emergency: EmergencyStop::default(),
+        };
+        exec.run(
+            &store,
+            &registry(),
+            &Approve(true),
+            &RunControl::default(),
+            &mut task,
+            vec![PlanStep {
+                tool: "echo".into(),
+                args: serde_json::json!({}),
+                purpose: "e".into(),
+            }],
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(task.status, TaskStatus::Failed);
     }
 }

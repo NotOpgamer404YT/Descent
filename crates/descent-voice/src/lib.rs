@@ -74,7 +74,10 @@ impl VoiceController {
                 self.state = VoiceState::Listening;
                 Ok(())
             }
-            other => Err(VoiceError::InvalidTransition("start listening".into(), other)),
+            other => Err(VoiceError::InvalidTransition(
+                "start listening".into(),
+                other,
+            )),
         }
     }
     pub fn stop_listening(&mut self) -> Result<()> {
@@ -83,7 +86,10 @@ impl VoiceController {
                 self.state = VoiceState::Processing;
                 Ok(())
             }
-            other => Err(VoiceError::InvalidTransition("stop listening".into(), other)),
+            other => Err(VoiceError::InvalidTransition(
+                "stop listening".into(),
+                other,
+            )),
         }
     }
     pub fn begin_speaking(&mut self) -> Result<()> {
@@ -167,7 +173,9 @@ impl MicrophoneRecorder {
             return Ok(());
         }
         let host = cpal::default_host();
-        let device = host.default_input_device().ok_or(VoiceError::NoMicrophone)?;
+        let device = host
+            .default_input_device()
+            .ok_or(VoiceError::NoMicrophone)?;
         let config = device
             .default_input_config()
             .map_err(|e| VoiceError::Microphone(e.to_string()))?;
@@ -243,9 +251,7 @@ impl NativeSpeaker {
     fn ensure(&self) -> Result<std::sync::MutexGuard<'_, Option<tts::Tts>>> {
         let mut guard = self.inner.lock().unwrap();
         if guard.is_none() {
-            *guard = Some(
-                tts::Tts::default().map_err(|e| VoiceError::Speech(format!("{e:?}")))?,
-            );
+            *guard = Some(tts::Tts::default().map_err(|e| VoiceError::Speech(format!("{e:?}")))?);
         }
         Ok(guard)
     }
