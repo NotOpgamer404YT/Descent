@@ -421,7 +421,6 @@ fn save_setting(state: State<'_, AppState>, key: String, value: String) -> CmdRe
         .map_err(|e| e.to_string())
 }
 
-
 /// The cpal stream is not Send, so the recorder lives on a dedicated audio
 /// thread; the app talks to it over a channel. All recording still only
 /// happens between explicit UI start/stop calls.
@@ -457,14 +456,16 @@ impl RecorderHandle {
         self.tx
             .send(RecorderMsg::Start(tx))
             .map_err(|_| "audio thread unavailable".to_string())?;
-        rx.recv().map_err(|_| "audio thread unavailable".to_string())?
+        rx.recv()
+            .map_err(|_| "audio thread unavailable".to_string())?
     }
     fn stop(&self) -> Result<descent_voice::RecordedAudio, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.tx
             .send(RecorderMsg::Stop(tx))
             .map_err(|_| "audio thread unavailable".to_string())?;
-        rx.recv().map_err(|_| "audio thread unavailable".to_string())?
+        rx.recv()
+            .map_err(|_| "audio thread unavailable".to_string())?
     }
 }
 
