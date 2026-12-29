@@ -238,8 +238,100 @@ pub trait Approver: Send + Sync {
 /// fallback). It never invents actions it cannot name.
 pub fn heuristic_plan(instruction: &str) -> Option<Vec<PlanStep>> {
     let lower = instruction.to_lowercase();
+
+    // Screen questions route straight to the vision/OCR pipeline.
+    if lower.contains("what is on my screen")
+        || lower.contains("what's on my screen")
+        || lower.contains("whats on my screen")
+        || lower.contains("describe my screen")
+        || lower.contains("look at my screen")
+        || lower.contains("see my screen")
+    {
+        return Some(vec![PlanStep {
+            tool: "see_screen".into(),
+            args: serde_json::json!({ "question": instruction }),
+            purpose: "Look at the screen and answer".into(),
+        }]);
+    }
+
+    // "open X and write/type Y"
+    for sep in [" and write ", " and type "] {
+        if let Some(idx) = lower.find(sep) {
+            if let Some(steps) = open_steps(&lower[..idx]) {
+                let text = instruction[idx + sep.len()..].trim().trim_matches('"').to_string();
+                if !text.is_empty() {
+                    let mut plan = steps;
+                    plan.push(PlanStep {
+                        tool: "type_text".into(),
+                        args: serde_json::json!({ "text": text }),
+                        purpose: "Type the requested text".into(),
+                    });
+                    return Some(plan);
+                }
+            }
+        }
+    }
+
+    // "open X and search for Y"
+    if let Some(idx) = lower.find(" and search for ") {
+        if let Some(steps) = open_steps(&lower[..idx]) {
+            let query = instruction[idx + " and search for ".len()..]
+                .trim()
+                .trim_end_matches('.')
+                .to_string();
+            if !query.is_empty() {
+                let mut plan = steps;
+                plan.push(PlanStep {
+                    tool: "press_keys".into(),
+                    args: serde_json::json!({ "keys": ["ctrl", "l"] }),
+                    purpose: "Focus the address/search field".into(),
+                });
+                plan.push(PlanStep {
+                    tool: "type_text".into(),
+                    args: serde_json::json!({ "text": query }),
+                    purpose: "Enter the search query".into(),
+                });
+                plan.push(PlanStep {
+                    tool: "press_keys".into(),
+                    args: serde_json::json!({ "keys": ["enter"] }),
+                    purpose: "Submit the search".into(),
+                });
+                return Some(plan);
+            }
+        }
+    }
+
+    // "open X and message Name <text>"
+    if let Some(idx) = lower.find(" and message ") {
+        if let Some(steps) = open_steps(&lower[..idx]) {
+            let rest = instruction[idx + " and message ".len()..].trim();
+            let mut parts = rest.splitn(2, ' ');
+            if let (Some(name), Some(text)) = (parts.next(), parts.next()) {
+                let text = text.trim().trim_matches('"').trim_end_matches('.');
+                if !name.is_empty() && !text.is_empty() {
+                    let mut plan = steps;
+                    plan.push(PlanStep {
+                        tool: "prepare_message".into(),
+                        args: serde_json::json!({ "recipient": name, "text": text }),
+                        purpose: format!("Find {name}'s conversation and prepare the message"),
+                    });
+                    plan.push(PlanStep {
+                        tool: "send_prepared_message".into(),
+                        args: serde_json::json!({ "recipient": name, "text": text }),
+                        purpose: format!("Send the approved message to {name}"),
+                    });
+                    return Some(plan);
+                }
+            }
+        }
+    }
+
+    open_steps(&lower)
+}
+
+fn open_steps(text: &str) -> Option<Vec<PlanStep>> {
     for prefix in ["open ", "launch ", "start "] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
+        if let Some(rest) = text.strip_prefix(prefix) {
             let app = rest.trim().trim_end_matches('.').to_string();
             if !app.is_empty() && app.len() < 60 {
                 return Some(vec![PlanStep {
@@ -379,6 +471,7 @@ impl Executor {
         task.transition(TaskStatus::Running)?;
         persist(store, task)?;
 
+        let mut last_signature: Option<String> = None;
         for idx in 0..task.plan.len() {
             let step = task.plan[idx].clone();
             task.current_step = idx;
@@ -500,7 +593,45 @@ impl Executor {
                 purpose: step.purpose.clone(),
             });
 
-            let mut outcome = tool.execute(&step.args).await;
+            // Skip an exact duplicate of the immediately previous successful
+            // step: repeating it would double-apply the action.
+            let signature = format!("{}:{}", step.tool, step.args);
+            if last_signature.as_deref() == Some(signature.as_str()) {
+                let _ = store.save_task_step(
+                    &task.id,
+                    idx as i64,
+                    &step.tool,
+                    &step.args.to_string(),
+                    "skipped_duplicate",
+                    Some("Identical to the previous successful step; not repeated."),
+                );
+                on_event(AgentEvent::StepFinished {
+                    task_id: task.id.clone(),
+                    step: idx,
+                    tool: step.tool.clone(),
+                    success: true,
+                    verified: true,
+                    detail: "Skipped: identical to the previous successful step.".into(),
+                });
+                continue;
+            }
+
+            let mut outcome = match tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                tool.execute(&step.args),
+            )
+            .await
+            {
+                Ok(o) => o,
+                Err(_) => ToolOutcome {
+                    success: false,
+                    detail: "Step timed out after 90 seconds and was stopped.".into(),
+                    verified: false,
+                },
+            };
+            if outcome.success {
+                last_signature = Some(signature);
+            }
             if !outcome.success && tool.retry_safe() {
                 // One retry for tools declared idempotent/safe.
                 outcome = tool.execute(&step.args).await;
@@ -661,6 +792,27 @@ mod tests {
         let mut t = Task::new("x");
         assert!(t.transition(TaskStatus::Planning).is_ok());
         assert!(t.transition(TaskStatus::Completed).is_err());
+    }
+
+    #[test]
+    fn heuristic_multi_step_plans() {
+        let p = heuristic_plan("Open Notepad and write Hello World").unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[1].tool, "type_text");
+        assert_eq!(p[1].args["text"], "Hello World");
+
+        let p = heuristic_plan("open chrome and search for Rust programming").unwrap();
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[3].tool, "press_keys");
+
+        let p = heuristic_plan("Open Discord and message Ray Hi").unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[1].tool, "prepare_message");
+        assert_eq!(p[2].tool, "send_prepared_message");
+        assert_eq!(p[2].args["recipient"], "Ray");
+
+        let p = heuristic_plan("What is on my screen?").unwrap();
+        assert_eq!(p[0].tool, "see_screen");
     }
 
     #[test]

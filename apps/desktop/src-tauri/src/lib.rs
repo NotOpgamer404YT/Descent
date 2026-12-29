@@ -1021,6 +1021,66 @@ fn save_voice_preferences(
 // ---------------- v0.3.0: local models, UIA, OCR, browsers ----------------
 
 #[tauri::command]
+async fn provider_connection_test(
+    state: State<'_, AppState>,
+    provider: ProviderId,
+    endpoint: String,
+    model: String,
+) -> CmdResult<serde_json::Value> {
+    // Real preflight: never trusts saved settings, never needs an API key
+    // for local runtimes, and reports each failure class distinctly.
+    let provider_id = provider;
+    let mut settings = ProviderSettings {
+        provider: provider_id,
+        endpoint,
+        model,
+    };
+    if provider_id.is_local() {
+        let client = AiClient::new().map_err(to_err)?;
+        let probe = client.probe_connection(&settings).await;
+        return Ok(serde_json::json!({
+            "reachable": probe.reachable,
+            "model_available": probe.model_available,
+            "endpoint": probe.endpoint,
+            "latency_ms": probe.latency_ms,
+            "error_kind": probe.error_kind,
+            "detail": probe.detail,
+            "troubleshooting": probe.troubleshooting,
+        }));
+    }
+    let api_key = state
+        .store
+        .get_api_key(provider_id.as_str())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let client = AiClient::new().map_err(to_err)?;
+    // Cloud path: use the real provider validation (models list) so a green
+    // result here means the credentials genuinely work.
+    let result = client.test_connection(&mut settings, &api_key).await;
+    Ok(serde_json::json!({
+        "reachable": result.is_ok(),
+        "model_available": result.is_ok(),
+        "endpoint": settings.endpoint,
+        "latency_ms": null,
+        "error_kind": if result.is_ok() { null } else { Some("provider_error") },
+        "detail": match &result { Ok(()) => "Provider accepted the credentials and listed models.".to_string(), Err(e) => e.to_string() },
+        "troubleshooting": if result.is_ok() { "" } else { "Check the API key in Windows Credential Manager and the endpoint. Cloud providers need internet access; local runtimes never use this path." },
+    }))
+}
+
+#[tauri::command]
+async fn discover_app(app: String) -> CmdResult<serde_json::Value> {
+    let result = tokio::task::spawn_blocking(move || {
+        descent_automation::discovery::discover(&app, &std::collections::HashMap::new())
+    })
+    .await
+    .map_err(to_err)?;
+    let resolution = result.map_err(to_err)?;
+    Ok(serde_json::to_value(resolution).map_err(to_err)?)
+}
+
+#[tauri::command]
 async fn discover_models(
     state: State<'_, AppState>,
     provider: ProviderId,
@@ -1358,6 +1418,8 @@ pub fn run() {
             toggle_floating_window,
             show_main_window,
             discover_models,
+            provider_connection_test,
+            discover_app,
             save_model_selection,
             list_model_configs,
             inspect_ui,

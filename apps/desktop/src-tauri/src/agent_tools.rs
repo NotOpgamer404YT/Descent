@@ -41,23 +41,6 @@ fn arg_str(args: &serde_json::Value, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-const APP_ALIASES: &[(&str, &str)] = &[
-    ("notepad", "notepad.exe"),
-    ("calculator", "calc.exe"),
-    ("calc", "calc.exe"),
-    ("paint", "mspaint.exe"),
-    ("explorer", "explorer.exe"),
-    ("file explorer", "explorer.exe"),
-    ("edge", "msedge.exe"),
-    ("microsoft edge", "msedge.exe"),
-    ("chrome", "chrome.exe"),
-    ("google chrome", "chrome.exe"),
-    ("firefox", "firefox.exe"),
-    ("word", "WINWORD.EXE"),
-    ("excel", "EXCEL.EXE"),
-    ("settings", "ms-settings:"),
-];
-
 pub struct OpenApplicationTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for OpenApplicationTool {
@@ -65,7 +48,7 @@ impl Tool for OpenApplicationTool {
         "open_application"
     }
     fn description(&self) -> &'static str {
-        "Open a Windows application. args: {app: string} e.g. notepad, calculator, chrome, or an installed program name / .exe path."
+        "Open a Windows application BY NAME (e.g. 'Discord', 'chrome', 'notepad'). Discovery checks running windows/processes first, then installed apps (registry/Start Menu/shortcuts). Never pass a file path or .exe guess. args: {app: string}"
     }
     fn capability(&self) -> Capability {
         Capability::OpenApplication
@@ -78,58 +61,135 @@ impl Tool for OpenApplicationTool {
             return err("Missing 'app'.");
         };
         let app_l = app_raw.to_lowercase();
+        // Security: the model may only name an app. Paths are discovered and
+        // validated by Descent itself — never taken from the model.
+        if app_raw.contains('\\') || app_raw.contains('/') || app_l.ends_with(".exe") {
+            return err(
+                "Give the application name only (e.g. 'Discord'). Descent discovers the real install path itself; model-supplied paths are not launched.",
+            );
+        }
         // Web destinations open in the default browser, not as fake "apps".
         if app_l.contains("instagram") || app_l.contains("youtube") || app_l.contains("http") {
             let url = if app_l.starts_with("http") {
                 app_raw.clone()
-            } else if app_l.contains("instagram") {
-                "https://www.instagram.com".to_string()
-            } else {
+            } else if app_l.contains("youtube") {
                 "https://www.youtube.com".to_string()
+            } else {
+                "https://www.instagram.com".to_string()
             };
             return match open::that(&url) {
                 Ok(()) => ok(format!("Opened {url} in the default browser."), false),
                 Err(e) => err(format!("Could not open browser: {e}")),
             };
         }
-        let exe = APP_ALIASES
-            .iter()
-            .find(|(n, _)| *n == app_l)
-            .map(|(_, e)| e.to_string());
-        if exe.as_deref() == Some("ms-settings:") {
+        if app_l == "settings" || app_l == "windows settings" {
             return match open::that("ms-settings:") {
                 Ok(()) => ok("Opened Windows Settings.".to_string(), false),
                 Err(e) => err(format!("Could not open Settings: {e}")),
             };
         }
-        let target = exe.unwrap_or_else(|| {
-            if app_l.ends_with(".exe") {
-                app_raw.clone()
-            } else {
-                format!("{app_raw}.exe")
+
+        use descent_automation::discovery::Resolution;
+        let automation = self.0.automation.clone();
+        let query = app_raw.clone();
+        let resolution = tokio::task::spawn_blocking(move || {
+            descent_automation::discovery::discover(&query, &std::collections::HashMap::new())
+        })
+        .await
+        .unwrap_or_else(|_| Resolution::NotFound { query: app_raw.clone() });
+        let _ = &automation;
+
+        match resolution {
+            Resolution::RunningWindow { window_id, title, .. } => {
+                match self.0.automation.focus_window(window_id) {
+                    Ok(()) => {
+                        let active = self.0.automation.active_window().ok().flatten();
+                        let verified = active.map(|w| w.id == window_id).unwrap_or(false);
+                        ok(
+                            format!("{app_raw} is already running — brought its window '{title}' to the front."),
+                            verified,
+                        )
+                    }
+                    Err(e) => err(format!("{app_raw} is running but could not be focused: {e}")),
+                }
             }
-        });
-        match self.0.automation.launch_application(&target, &[]) {
-            Ok(pid) => {
-                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            Resolution::RunningProcess { name, .. } => {
+                // Running without a visible window (common for Discord in the
+                // tray). Give it a moment; if no window appears, say so
+                // honestly instead of launching a duplicate.
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                 let windows = self.0.automation.list_windows().unwrap_or_default();
-                let needle = app_l.split_whitespace().next().unwrap_or(&app_l);
-                let found = windows
+                let needle = name.to_lowercase().replace(".exe", "");
+                if let Some(w) = windows
                     .iter()
-                    .any(|w| w.title.to_lowercase().contains(needle) || w.process_id == pid);
-                ok(
-                    format!(
-                        "Launched {target} (pid {pid}). {}",
-                        if found {
-                            "A matching window is now visible."
-                        } else {
-                            "No matching window title was observed yet — it may still be loading."
+                    .find(|w| w.process_name.to_lowercase().contains(&needle))
+                {
+                    let id = w.id;
+                    let title = w.title.clone();
+                    return match self.0.automation.focus_window(id) {
+                        Ok(()) => {
+                            let active = self.0.automation.active_window().ok().flatten();
+                            ok(
+                                format!("{app_raw} was already running; focused its window '{title}'."),
+                                active.map(|a| a.id == id).unwrap_or(false),
+                            )
                         }
-                    ),
-                    found,
+                        Err(e) => err(format!("{app_raw} is running but could not be focused: {e}")),
+                    };
+                }
+                ok(
+                    format!("{app_raw} is already running (process {name}) but has no visible window yet — it may be in the system tray or still starting. Descent did not launch a duplicate."),
+                    false,
                 )
             }
-            Err(e) => err(format!("{e}")),
+            Resolution::Launch { path, display_name, source } => {
+                // .lnk shortcuts must go through the shell; real .exe files
+                // launch directly. Both were discovered + existence-checked.
+                let launched = if path.to_lowercase().ends_with(".lnk") {
+                    open::that(&path).map(|_| 0u32).map_err(|e| {
+                        descent_automation::AutomationError::Platform(e.to_string())
+                    })
+                } else {
+                    self.0.automation.launch_application(&path, &[])
+                };
+                match launched {
+                    Ok(pid) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        let windows = self.0.automation.list_windows().unwrap_or_default();
+                        let needle = app_raw.to_lowercase();
+                        let found = windows.iter().any(|w| {
+                            (pid != 0 && w.process_id == pid)
+                                || w.title.to_lowercase().contains(needle.split_whitespace().next().unwrap_or(&needle))
+                        });
+                        ok(
+                            format!(
+                                "Launched {display_name} (discovered via {source}). {}",
+                                if found {
+                                    "A matching window is now visible."
+                                } else {
+                                    "No matching window was observed yet — it may still be loading or may have opened in the tray."
+                                }
+                            ),
+                            found,
+                        )
+                    }
+                    Err(e) => err(format!("Discovered {display_name} at {path} but launching failed: {e}")),
+                }
+            }
+            Resolution::Ambiguous { candidates } => {
+                let list = candidates
+                    .iter()
+                    .take(5)
+                    .map(|c| format!("{} ({})", c.name, c.source))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                err(format!(
+                    "More than one installed app matches '{app_raw}': {list}. Ask the user which one they mean — Descent will not guess."
+                ))
+            }
+            Resolution::NotFound { .. } => err(format!(
+                "'{app_raw}' was not found among running apps, installed applications, Start Menu entries, or shortcuts. Check the name, or install the app first. (Descent no longer guesses an .exe name, which is why this is reported honestly.)"
+            )),
         }
     }
 }
@@ -314,6 +374,130 @@ impl Tool for ScrollTool {
     }
 }
 
+pub struct ClickElementTool;
+#[async_trait::async_trait]
+impl Tool for ClickElementTool {
+    fn name(&self) -> &'static str {
+        "click_element"
+    }
+    fn description(&self) -> &'static str {
+        "Click a UI element by its accessible name in the active window (semantic, coordinate-free). args: {name: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Mouse
+    }
+    fn retry_safe(&self) -> bool {
+        true
+    }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let Some(name) = arg_str(args, "name") else {
+            return err("Missing 'name'.");
+        };
+        tokio::task::spawn_blocking(move || {
+            descent_automation::uia::invoke(&name)
+                .map(|m| ok(m, true))
+                .unwrap_or_else(|e| err(e.to_string()))
+        })
+        .await
+        .unwrap_or_else(|_| err("UI Automation worker failed."))
+    }
+}
+
+pub struct FocusElementTool;
+#[async_trait::async_trait]
+impl Tool for FocusElementTool {
+    fn name(&self) -> &'static str {
+        "focus_element"
+    }
+    fn description(&self) -> &'static str {
+        "Focus a UI element by its accessible name in the active window. args: {name: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Mouse
+    }
+    fn retry_safe(&self) -> bool {
+        true
+    }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let Some(name) = arg_str(args, "name") else {
+            return err("Missing 'name'.");
+        };
+        tokio::task::spawn_blocking(move || {
+            descent_automation::uia::focus_element(&name)
+                .map(|m| ok(m, true))
+                .unwrap_or_else(|e| err(e.to_string()))
+        })
+        .await
+        .unwrap_or_else(|_| err("UI Automation worker failed."))
+    }
+}
+
+pub struct WindowStateTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for WindowStateTool {
+    fn name(&self) -> &'static str {
+        "window_state"
+    }
+    fn description(&self) -> &'static str {
+        "Change the active (or named) window state. args: {state: 'minimize'|'maximize'|'restore', title?: string}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::FocusWindow
+    }
+    fn retry_safe(&self) -> bool {
+        true
+    }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let state = arg_str(args, "state").unwrap_or_else(|| "restore".into());
+        let windows = self.0.automation.list_windows().unwrap_or_default();
+        let target = if let Some(title) = arg_str(args, "title") {
+            windows
+                .iter()
+                .find(|w| w.title.to_lowercase().contains(&title.to_lowercase()))
+                .cloned()
+        } else {
+            self.0.automation.active_window().ok().flatten()
+        };
+        let Some(w) = target else {
+            return err("No matching window to change state for.");
+        };
+        match self.0.automation.set_window_state(w.id, &state) {
+            Ok(()) => ok(format!("Set window '{}' to {state}.", w.title), false),
+            Err(e) => err(e.to_string()),
+        }
+    }
+}
+
+pub struct DoubleClickTool(pub Arc<Ctx>);
+#[async_trait::async_trait]
+impl Tool for DoubleClickTool {
+    fn name(&self) -> &'static str {
+        "double_click"
+    }
+    fn description(&self) -> &'static str {
+        "Double-click the left mouse button at virtual-screen coordinates. Prefer click_element when an accessible name exists. args: {x: number, y: number}"
+    }
+    fn capability(&self) -> Capability {
+        Capability::Mouse
+    }
+    async fn execute(&self, args: &serde_json::Value) -> ToolOutcome {
+        let (Some(x), Some(y)) = (
+            args.get("x").and_then(|v| v.as_i64()),
+            args.get("y").and_then(|v| v.as_i64()),
+        ) else {
+            return err("Missing 'x'/'y'.");
+        };
+        match self.0.automation.move_mouse(x as i32, y as i32).and_then(|_| {
+            self.0.automation.click(MouseButton::Left)?;
+            self.0.automation.click(MouseButton::Left)
+        }) {
+            Ok(()) => ok(format!("Double-clicked at ({x}, {y})."), false),
+            Err(e) => err(e.to_string()),
+        }
+    }
+}
+
+
 pub struct CaptureScreenTool(pub Arc<Ctx>);
 #[async_trait::async_trait]
 impl Tool for CaptureScreenTool {
@@ -332,6 +516,7 @@ impl Tool for CaptureScreenTool {
         };
         let svc = VisionService::new(&*self.0.automation);
         let now = chrono::Utc::now().timestamp();
+        let _ = now;
         // Inside an approved agent task, this tool only runs after the
         // permission engine allowed/approved screen capture for this step.
         let consent = ConsentGrant {
@@ -633,6 +818,10 @@ pub fn build_registry(ctx: Arc<Ctx>) -> descent_agent::ToolRegistry {
     r.register(Arc::new(PrepareMessageTool(ctx.clone())));
     r.register(Arc::new(SendPreparedMessageTool(ctx.clone())));
     r.register(Arc::new(ListFilesTool));
+    r.register(Arc::new(ClickElementTool));
+    r.register(Arc::new(FocusElementTool));
+    r.register(Arc::new(WindowStateTool(ctx.clone())));
+    r.register(Arc::new(DoubleClickTool(ctx.clone())));
     r.register(Arc::new(InspectUiTool));
     r.register(Arc::new(UiInvokeTool));
     r.register(Arc::new(UiSetValueTool));

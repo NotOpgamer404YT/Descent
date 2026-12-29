@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, Input, Spinner, Text } from "@fluentui/react-components";
 import type { SetupState } from "../lib/api";
 import { PROVIDERS } from "../lib/providers";
-import { agent, localModels, type DiscoveredModel, type ModelConfigRecord } from "../lib/phase1";
+import { agent, connectionTest, localModels, type ConnectionTestResult, type DiscoveredModel, type ModelConfigRecord } from "../lib/phase1";
 
 export default function ModelsPageV2({ state, onChange }: { state: SetupState; onChange: (s: SetupState) => void }) {
   const [provider, setProvider] = useState(state.provider ?? "ollama");
@@ -48,6 +48,17 @@ export default function ModelsPageV2({ state, onChange }: { state: SetupState; o
     finally { setBusy(false); }
   }
 
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+  const [testing, setTesting] = useState(false);
+  async function runTest() {
+    setTesting(true); setTestResult(null); setError(null);
+    try {
+      const r = await connectionTest(provider, endpoint.trim() ? endpoint.trim() : (info.defaultEndpoint ?? ""), model);
+      setTestResult(r);
+    } catch (e) { setError(String(e)); }
+    finally { setTesting(false); }
+  }
+
   async function saveManual() {
     if (!model.trim()) { setError("Enter or discover a model identifier first."); return; }
     await select({ id: model.trim(), provider, local: info.local, context_window: null, vision_detected: false, tool_calling_detected: false, streaming: true });
@@ -80,8 +91,22 @@ export default function ModelsPageV2({ state, onChange }: { state: SetupState; o
         {status && <Text className="success">{status}</Text>}{error && <Text className="error">{error}</Text>}
         <div className="wiz-actions">
           <Button onClick={() => void discover()} disabled={busy}>{busy ? <Spinner size="tiny" /> : "Discover models"}</Button>
+          <Button onClick={() => void runTest()} disabled={testing}>{testing ? <Spinner size="tiny" /> : "Test connection"}</Button>
           <Button appearance="primary" onClick={() => void saveManual()} disabled={busy || !model.trim()}>Use this model</Button>
         </div>
+        {testResult && (
+          <div className="card" style={{ marginTop: 12 }} aria-label="Connection test result">
+            <b>Connection test — {info.name}</b>
+            <div className="summary-row"><span>Server</span><span className="pill">{testResult.reachable ? "reachable" : "not reachable"}</span></div>
+            <div className="summary-row"><span>Endpoint</span><span>{testResult.endpoint || "—"}</span></div>
+            <div className="summary-row"><span>Selected model</span><span>{model || "—"} {testResult.model_available === true ? "· available" : testResult.model_available === false ? "· NOT available" : ""}</span></div>
+            {testResult.latency_ms != null && <div className="summary-row"><span>Latency</span><span>{testResult.latency_ms} ms</span></div>}
+            {testResult.error_kind && <div className="summary-row"><span>Error type</span><span>{testResult.error_kind}</span></div>}
+            <p className={testResult.reachable && testResult.model_available !== false ? "success" : "error"}>{testResult.detail}</p>
+            {testResult.troubleshooting && <p className="muted"><b>How to fix:</b> {testResult.troubleshooting}</p>}
+            <p className="muted">Local runtimes run on your PC. Descent never falls back to a cloud provider when a local one fails.</p>
+          </div>
+        )}
         {found.length > 0 && (
           <div className="grid" style={{ marginTop: 12 }}>
             {found.map((m) => (

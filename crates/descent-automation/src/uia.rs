@@ -233,10 +233,28 @@ mod imp {
             .get_value()
             .map_err(|e| AutomationError::Platform(e.to_string()))
     }
+
+    pub fn focus_element(name_fragment: &str) -> Result<String> {
+        let el = find_in_focused_window(name_fragment)?;
+        let name = el.get_name().unwrap_or_default();
+        el.try_focus()
+            .map_err(|e| AutomationError::Platform(e.to_string()))?;
+        Ok(format!("Focused '{name}' via UI Automation."))
+    }
+
+    pub fn type_into_element(name_fragment: &str, keys: &str) -> Result<String> {
+        let el = find_in_focused_window(name_fragment)?;
+        let name = el.get_name().unwrap_or_default();
+        el.try_focus()
+            .map_err(|e| AutomationError::Platform(e.to_string()))?;
+        el.send_keys(keys, 30)
+            .map_err(|e| AutomationError::Platform(e.to_string()))?;
+        Ok(format!("Typed into '{name}' via UI Automation."))
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{inspect_active_window, invoke, read_value, set_value};
+pub use imp::{focus_element, inspect_active_window, invoke, read_value, set_value, type_into_element};
 
 #[cfg(not(windows))]
 pub fn inspect_active_window(_d: usize, _l: usize) -> Result<Vec<UiElementInfo>> {
@@ -258,6 +276,18 @@ pub fn set_value(_n: &str, _v: &str) -> Result<String> {
 }
 #[cfg(not(windows))]
 pub fn read_value(_n: &str) -> Result<String> {
+    Err(AutomationError::Unsupported(
+        "UI Automation requires Windows".into(),
+    ))
+}
+#[cfg(not(windows))]
+pub fn focus_element(_n: &str) -> Result<String> {
+    Err(AutomationError::Unsupported(
+        "UI Automation requires Windows".into(),
+    ))
+}
+#[cfg(not(windows))]
+pub fn type_into_element(_n: &str, _k: &str) -> Result<String> {
     Err(AutomationError::Unsupported(
         "UI Automation requires Windows".into(),
     ))

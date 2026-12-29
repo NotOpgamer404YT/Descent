@@ -2,6 +2,7 @@
 //! Every public method is a single, bounded, verifiable action — the agent
 //! and permission layers decide *whether* it may run.
 
+pub mod discovery;
 pub mod uia;
 
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,10 @@ pub trait ComputerControl: Send + Sync {
     fn launch_application(&self, executable: &str, args: &[String]) -> Result<u32>;
     fn focus_window(&self, id: i64) -> Result<()>;
     fn close_window(&self, id: i64) -> Result<()>;
+    /// state: "minimize" | "maximize" | "restore"
+    fn set_window_state(&self, id: i64, state: &str) -> Result<()>;
+    /// PNG of the active window only (falls back to the primary monitor).
+    fn capture_active_window_png(&self) -> Result<Vec<u8>>;
 }
 
 /// Validate an AI/user supplied executable reference: a bare program name or
@@ -281,6 +286,42 @@ mod platform {
         fn focus_window(&self, id: i64) -> Result<()> {
             focus_window_impl(id)
         }
+        fn set_window_state(&self, id: i64, state: &str) -> Result<()> {
+            set_window_state_impl(id, state)
+        }
+        fn capture_active_window_png(&self) -> Result<Vec<u8>> {
+            let active_title = self
+                .active_window()
+                .ok()
+                .flatten()
+                .map(|w| w.title)
+                .unwrap_or_default();
+            let windows = xcap::Window::all()
+                .map_err(|e| AutomationError::Platform(format!("windows: {e}")))?;
+            let target = windows
+                .iter()
+                .find(|w| !active_title.is_empty() && w.title() == active_title)
+                .or_else(|| windows.first());
+            match target {
+                Some(w) => {
+                    let img = w
+                        .capture_image()
+                        .map_err(|e| AutomationError::Platform(format!("window capture: {e}")))?;
+                    let mut png = Vec::new();
+                    let encoder = image::codecs::png::PngEncoder::new(&mut png);
+                    image::ImageEncoder::write_image(
+                        encoder,
+                        img.as_raw(),
+                        img.width(),
+                        img.height(),
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| AutomationError::Platform(format!("png encode: {e}")))?;
+                    Ok(png)
+                }
+                None => self.capture_primary_png(),
+            }
+        }
         fn close_window(&self, id: i64) -> Result<()> {
             close_window_impl(id)
         }
@@ -297,6 +338,32 @@ mod platform {
             let mut pt = POINT::default();
             GetCursorPos(&mut pt).map_err(|e| AutomationError::Platform(format!("cursor: {e}")))?;
             Ok((pt.x, pt.y))
+        }
+    }
+
+    pub(crate) fn process_path_impl(pid: u32) -> Option<String> {
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_FORMAT(0),
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            if ok.is_err() {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 
@@ -361,6 +428,27 @@ mod platform {
         }
     }
 
+    pub fn set_window_state_impl(id: i64, state: &str) -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        };
+        let cmd = match state {
+            "minimize" => SW_MINIMIZE,
+            "maximize" => SW_MAXIMIZE,
+            "restore" => SW_RESTORE,
+            other => {
+                return Err(AutomationError::InvalidInput(format!(
+                    "Unknown window state '{other}'"
+                )))
+            }
+        };
+        unsafe {
+            let hwnd = HWND(id as *mut std::ffi::c_void);
+            let _ = ShowWindow(hwnd, cmd);
+        }
+        Ok(())
+    }
+
     fn focus_window_impl(id: i64) -> Result<()> {
         unsafe {
             let hwnd = HWND(id as *mut std::ffi::c_void);
@@ -389,6 +477,13 @@ mod platform {
 
 #[cfg(windows)]
 pub use platform::DesktopAutomation;
+
+#[cfg(windows)]
+pub(crate) mod platform_support {
+    pub fn process_path(pid: u32) -> Option<String> {
+        super::platform::process_path_impl(pid)
+    }
+}
 
 #[cfg(not(windows))]
 pub struct DesktopAutomation;
@@ -441,6 +536,12 @@ impl ComputerControl for DesktopAutomation {
     }
     fn close_window(&self, _id: i64) -> Result<()> {
         Err(AutomationError::Unsupported("close".into()))
+    }
+    fn set_window_state(&self, _id: i64, _s: &str) -> Result<()> {
+        Err(AutomationError::Unsupported("window state".into()))
+    }
+    fn capture_active_window_png(&self) -> Result<Vec<u8>> {
+        Err(AutomationError::Unsupported("window capture".into()))
     }
 }
 
@@ -525,6 +626,14 @@ impl ComputerControl for RecordingAutomation {
     fn close_window(&self, id: i64) -> Result<()> {
         self.record(format!("close:{id}"));
         Ok(())
+    }
+    fn set_window_state(&self, id: i64, state: &str) -> Result<()> {
+        self.record(format!("window_state:{id}:{state}"));
+        Ok(())
+    }
+    fn capture_active_window_png(&self) -> Result<Vec<u8>> {
+        self.record("capture_window".into());
+        Ok(vec![0x89, 0x50, 0x4E, 0x47])
     }
 }
 

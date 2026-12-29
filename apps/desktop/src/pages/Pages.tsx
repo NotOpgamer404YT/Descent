@@ -120,7 +120,7 @@ export function ModelsPage({ state, onChange }: { state: SetupState; onChange: (
       <div className="card">
         {PROVIDERS.map((p) => (
           <div key={p.id} className="summary-row"><span><b>{p.name}</b><div className="muted">{p.description}</div></span>
-            <Button appearance={provider === p.id ? "primary" : "secondary"} onClick={() => { setProvider(p.id); setModel(p.defaultModel); }}>{provider === p.id ? "Selected" : "Select"}</Button></div>
+            <Button appearance={provider === p.id ? "primary" : "secondary"} onClick={() => { setProvider(p.id); setModel(p.defaultModel); setEndpoint(p.defaultEndpoint ?? ""); }}>{provider === p.id ? "Selected" : "Select"}</Button></div>
         ))}
         <label className="flabel">Model identifier</label>
         <Input value={model} onChange={(_, d) => setModel(d.value)} style={{ width: "100%" }} placeholder={PROVIDERS.find((p) => p.id === provider)?.defaultModel} />
@@ -195,7 +195,7 @@ export function SettingsPage({ state, onChange, embedded = false }: { state: Set
           <p className="muted">Current: {providerName(state.provider)}{state.has_api_key ? " — key stored securely" : " — no key stored"}. Saved keys are never displayed.</p>
           <label className="flabel">Provider</label>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {PROVIDERS.map((p) => <Button key={p.id} appearance={provider === p.id ? "primary" : "secondary"} onClick={() => { setProvider(p.id); setModel(p.defaultModel); }}>{p.name}</Button>)}
+            {PROVIDERS.map((p) => <Button key={p.id} appearance={provider === p.id ? "primary" : "secondary"} onClick={() => { setProvider(p.id); setModel(p.defaultModel); setEndpoint(p.defaultEndpoint ?? ""); }}>{p.name}</Button>)}
           </div>
           <label className="flabel">Model</label>
           <Input value={model} onChange={(_, d) => setModel(d.value)} style={{ width: "100%" }} />

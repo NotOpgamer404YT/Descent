@@ -166,6 +166,20 @@ impl<'a> VisionService<'a> {
     }
 
     /// Capture the primary monitor (PNG bytes, in-memory only).
+    /// Capture only the active window when available (privacy-first default).
+    pub fn capture_active_window(
+        &self,
+        consent: &ConsentGrant,
+        now_unix: i64,
+    ) -> Result<Vec<u8>, VisionError> {
+        if !consent.valid(now_unix) {
+            return Err(VisionError::ConsentRequired);
+        }
+        self.automation
+            .capture_active_window_png()
+            .map_err(|e| VisionError::Capture(e.to_string()))
+    }
+
     pub fn capture(&self, consent: &ConsentGrant, now_unix: i64) -> Result<Vec<u8>, VisionError> {
         if !consent.is_fresh(now_unix) {
             return Err(VisionError::ConsentRequired);
@@ -185,6 +199,29 @@ impl<'a> VisionService<'a> {
         username: &str,
         question: &str,
     ) -> Result<String, VisionError> {
+        // Honest capability gating: never send a screenshot to a model that
+        // cannot see it. Text-only models get an OCR-based explanation of
+        // what is visible instead of a silent failure or a fake answer.
+        if !descent_ai::AiClient::model_supports_vision(&settings.provider, &settings.model) {
+            let ocr_text = match self.ocr_primary(consent, now_unix) {
+                Ok(regions) if !regions.is_empty() => regions
+                    .iter()
+                    .map(|r| r.text.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            if ocr_text.trim().is_empty() {
+                return Err(VisionError::Ai(format!(
+                    "The selected model '{}' cannot understand images, and on-device OCR found no readable text.                      Switch to a vision-capable model (for example a Qwen-VL / Qwen2.5-VL or a cloud vision model) to let Descent look at your screen.",
+                    settings.model
+                )));
+            }
+            return Ok(format!(
+                "The selected model '{}' is text-only, so no screenshot was sent anywhere.                  Using on-device OCR instead, the readable text on your screen is:\n\n{}",
+                settings.model, ocr_text
+            ));
+        }
         let png = self.capture(consent, now_unix)?;
         let b64 = base64_encode(&png);
         let system = format!(

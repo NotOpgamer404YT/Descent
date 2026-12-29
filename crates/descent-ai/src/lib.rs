@@ -20,6 +20,12 @@ pub enum AiError {
     Provider { status: u16, message: String },
     #[error("Invalid configuration: {0}")]
     Config(String),
+    #[error("Cannot connect to {0}. The server may not be running, the endpoint/port may be wrong, or a firewall is blocking it.")]
+    ConnectionRefused(String),
+    #[error("The selected model '{model}' is not available on this server. Available models: {available}. Select one of these, or load/pull the model in your runtime first.")]
+    ModelUnavailable { model: String, available: String },
+    #[error("The server returned a malformed or unexpected response: {0}")]
+    MalformedResponse(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,20 +46,37 @@ impl ProviderSettings {
         match self.provider {
             ProviderId::Custom => {
                 let ep = self.endpoint.clone().unwrap_or_default();
-                validate_endpoint(&ep).map_err(|e| AiError::Config(e.to_string()))
+                let validated = validate_endpoint(&ep).map_err(|e| AiError::Config(e.to_string()))?;
+                Ok(normalize_openai_base(&validated))
             }
-            _ => Ok(self
-                .endpoint
-                .clone()
-                .filter(|e| !e.trim().is_empty())
-                .unwrap_or_else(|| {
-                    self.provider
-                        .default_endpoint()
-                        .unwrap_or_default()
-                        .to_string()
+            _ => {
+                let raw = self
+                    .endpoint
+                    .clone()
+                    .filter(|e| !e.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        self.provider
+                            .default_endpoint()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .trim_end_matches('/')
+                    .to_string();
+                Ok(match self.provider {
+                    // Gemini's base already carries its version segment.
+                    ProviderId::Gemini => raw,
+                    ProviderId::Anthropic => {
+                        if raw.ends_with("/v1") {
+                            raw
+                        } else if has_url_path(&raw) {
+                            raw
+                        } else {
+                            format!("{raw}/v1")
+                        }
+                    }
+                    _ => normalize_openai_base(&raw),
                 })
-                .trim_end_matches('/')
-                .to_string()),
+            }
         }
     }
     pub fn is_local(&self) -> bool {
@@ -68,6 +91,46 @@ impl ProviderSettings {
             self.model.trim().to_string()
         }
     }
+}
+
+
+/// Normalise an OpenAI-compatible base URL: users paste everything from
+/// `http://localhost:11434` to `http://localhost:1234/v1/`. Requests are
+/// built as `{base}/chat/completions`, so the base must end in `/v1`.
+pub fn normalize_openai_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        return trimmed.to_string();
+    }
+    if has_url_path(trimmed) {
+        // A custom path (e.g. a reverse-proxy prefix): respect it as-is.
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
+fn has_url_path(url: &str) -> bool {
+    let after_scheme = url.split("://").nth(1).unwrap_or(url);
+    after_scheme.contains('/')
+}
+
+pub fn model_supports_vision(settings: &ProviderSettings, explicit: Option<bool>) -> bool {
+    if let Some(v) = explicit {
+        return v;
+    }
+    capability_heuristics(&settings.effective_model()).0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalProbe {
+    pub reachable: bool,
+    pub endpoint: String,
+    pub latency_ms: u128,
+    pub models: Vec<String>,
+    pub selected_model_available: Option<bool>,
+    pub error: Option<String>,
+    pub suggestion: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +215,117 @@ impl AiClient {
         }
     }
 
+
+    /// Connection manager probe for local runtimes (also works for cloud):
+    /// checks reachability, lists models and verifies the selected one.
+    pub async fn probe_connection(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+    ) -> LocalProbe {
+        let endpoint = settings.base_url().unwrap_or_default();
+        let started = std::time::Instant::now();
+        let short = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_else(|_| self.http.clone());
+        let fail = |error: String, suggestion: &str| LocalProbe {
+            reachable: false,
+            endpoint: endpoint.clone(),
+            latency_ms: started.elapsed().as_millis(),
+            models: Vec::new(),
+            selected_model_available: None,
+            error: Some(error),
+            suggestion: Some(suggestion.to_string()),
+        };
+        let resp = match self
+            .apply_auth(short.get(format!("{endpoint}/models")), settings, api_key)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if e.is_connect() || e.is_timeout() => {
+                return fail(
+                    format!("No server responded at {endpoint}."),
+                    match settings.provider {
+                        ProviderId::Ollama => "Start Ollama (it serves on port 11434 by default), or fix the endpoint in Models if you run it elsewhere.",
+                        ProviderId::LmStudio => "Open LM Studio, load a model and start its local server (port 1234 by default).",
+                        ProviderId::LlamaCpp => "Start llama-server with a model loaded (commonly port 8080, but check your launch command).",
+                        _ => "Check the endpoint URL and your network connection.",
+                    },
+                );
+            }
+            Err(e) => return fail(e.to_string(), "Check the endpoint and try again."),
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            return fail(
+                format!("Server at {endpoint} replied HTTP {status}."),
+                "The server is up but rejected the models request — check the API key (cloud) or that this really is an OpenAI-compatible endpoint.",
+            );
+        }
+        let parsed = resp.json::<serde_json::Value>().await;
+        let models: Vec<String> = match &parsed {
+            Ok(v) => v["data"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(e) => {
+                return fail(
+                    format!("Malformed models response: {e}"),
+                    "This endpoint does not look like an OpenAI-compatible server. Check for a missing /v1 or the wrong port.",
+                )
+            }
+        };
+        let selected = settings.effective_model();
+        let selected_available = if models.is_empty() || selected.is_empty() {
+            None
+        } else {
+            Some(models.iter().any(|m| m == &selected))
+        };
+        LocalProbe {
+            reachable: true,
+            endpoint,
+            latency_ms: started.elapsed().as_millis(),
+            models,
+            selected_model_available: selected_available,
+            error: None,
+            suggestion: None,
+        }
+    }
+
+    /// Preflight for local chat: never send a chat request into the void and
+    /// never blame the chat endpoint for a server/model problem.
+    async fn ensure_local_ready(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+    ) -> Result<(), AiError> {
+        if !settings.is_local() {
+            return Ok(());
+        }
+        let probe = self.probe_connection(settings, api_key).await;
+        if !probe.reachable {
+            return Err(AiError::ConnectionRefused(format!(
+                "{} ({})",
+                probe.endpoint,
+                probe.error.unwrap_or_else(|| "unreachable".into())
+            )));
+        }
+        if probe.selected_model_available == Some(false) {
+            return Err(AiError::ModelUnavailable {
+                model: settings.effective_model(),
+                available: probe.models.join(", "),
+            });
+        }
+        Ok(())
+    }
+
     pub async fn chat(
         &self,
         settings: &ProviderSettings,
@@ -159,6 +333,7 @@ impl AiClient {
         system_prompt: &str,
         history: &[ChatMessage],
     ) -> Result<String, AiError> {
+        self.ensure_local_ready(settings, api_key).await?;
         let base = settings.base_url()?;
         let model = settings.effective_model();
         if model.is_empty() {
@@ -249,6 +424,20 @@ impl AiClient {
         history: &[ChatMessage],
         on_token: &mut (dyn FnMut(String) + Send),
     ) -> Result<String, AiError> {
+        self.chat_stream_cancellable(settings, api_key, system_prompt, history, on_token, None)
+            .await
+    }
+
+    pub async fn chat_stream_cancellable(
+        &self,
+        settings: &ProviderSettings,
+        api_key: &str,
+        system_prompt: &str,
+        history: &[ChatMessage],
+        on_token: &mut (dyn FnMut(String) + Send),
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<String, AiError> {
+        self.ensure_local_ready(settings, api_key).await?;
         if matches!(
             settings.provider,
             ProviderId::Anthropic | ProviderId::Gemini
@@ -282,7 +471,16 @@ impl AiClient {
         let mut stream = resp.bytes_stream();
         let mut full = String::new();
         let mut buffer = String::new();
-        while let Some(chunk) = stream.next().await {
+        loop {
+            if let Some(token) = &cancel {
+                if token.is_cancelled() {
+                    return Err(AiError::Config("Streaming cancelled by the user.".into()));
+                }
+            }
+            let chunk = match stream.next().await {
+                Some(c) => c,
+                None => break,
+            };
             let chunk = chunk.map_err(map_reqwest_err)?;
             buffer.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(idx) = buffer.find('\n') {
@@ -321,6 +519,13 @@ impl AiClient {
         prompt: &str,
         image_base64_png: &str,
     ) -> Result<String, AiError> {
+        self.ensure_local_ready(settings, api_key).await?;
+        if !model_supports_vision(settings, None) {
+            return Err(AiError::Config(format!(
+                "The selected model '{}' does not appear to support image input, so Descent will not send it a screenshot. Choose a vision model (e.g. a *-VL / llava model), or use OCR to read the screen as text.",
+                settings.effective_model()
+            )));
+        }
         let base = settings.base_url()?;
         let model = settings.effective_model();
         let resp = match settings.provider {
@@ -572,6 +777,8 @@ fn extract_text(provider: ProviderId, v: &serde_json::Value) -> Option<String> {
 fn map_reqwest_err(e: reqwest::Error) -> AiError {
     if e.is_timeout() {
         AiError::Timeout
+    } else if e.is_connect() {
+        AiError::ConnectionRefused(e.to_string())
     } else {
         AiError::Network(e.to_string())
     }
@@ -650,6 +857,34 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{}/v1", addr.port())
+    }
+
+    #[test]
+    fn endpoint_normalization_and_vision_detection() {
+        assert_eq!(normalize_openai_base("http://localhost:11434"), "http://localhost:11434/v1");
+        assert_eq!(normalize_openai_base("http://localhost:1234/v1/"), "http://localhost:1234/v1");
+        assert_eq!(normalize_openai_base("https://api.groq.com/openai/v1"), "https://api.groq.com/openai/v1");
+        let text_only = ProviderSettings { provider: ProviderId::Ollama, model: "Qwen2.5:7b".into(), endpoint: None };
+        assert!(!model_supports_vision(&text_only, None));
+        let vl = ProviderSettings { provider: ProviderId::Ollama, model: "Qwen2.5-vl:7b".into(), endpoint: None };
+        assert!(model_supports_vision(&vl, None));
+        // base_url adds /v1 for bare local endpoints
+        let bare = ProviderSettings { provider: ProviderId::LmStudio, model: "m".into(), endpoint: Some("http://localhost:1234".into()) };
+        assert_eq!(bare.base_url().unwrap(), "http://localhost:1234/v1");
+    }
+
+    #[tokio::test]
+    async fn probe_reports_unreachable_and_model_unavailable() {
+        // Nothing listens here: connection refused must be classified, not a raw network error.
+        let s = ProviderSettings { provider: ProviderId::LlamaCpp, model: "my-model".into(), endpoint: Some("http://127.0.0.1:9/v1".into()) };
+        let probe = AiClient::new().probe_connection(&s, "").await;
+        assert!(!probe.reachable);
+        assert!(probe.suggestion.unwrap().contains("llama-server"));
+
+        let url = mock_server("{\"data\":[{\"id\":\"other-model\"}]}", 200);
+        let s2 = ProviderSettings { provider: ProviderId::Ollama, model: "missing-model".into(), endpoint: Some(url) };
+        let err = AiClient::new().chat(&s2, "", "sys", &[ChatMessage { role: "user".into(), content: "hi".into() }]).await.unwrap_err();
+        assert!(matches!(err, AiError::ModelUnavailable { .. }), "{err}");
     }
 
     #[test]

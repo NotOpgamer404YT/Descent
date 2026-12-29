@@ -88,6 +88,23 @@ export interface UiElementInfo { name: string; control_type: string; class_name:
 export interface TextRegion { text: string; x: number; y: number; width: number; height: number; }
 export interface BrowserWindowInfo { window: WindowInfo; browser: string; tab_title: string; address_text: string | null; }
 
+export interface ConnectionTestResult {
+  reachable: boolean;
+  model_available: boolean | null;
+  endpoint: string;
+  latency_ms: number | null;
+  error_kind: string | null;
+  detail: string;
+  troubleshooting: string;
+}
+
+export type AppResolution =
+  | { kind: "running_window"; window_id: number; title: string; process_name: string }
+  | { kind: "running_process"; pid: number; name: string }
+  | { kind: "launch"; path: string; display_name: string; source: string }
+  | { kind: "ambiguous"; candidates: { name: string; exe_path?: string; source: string }[] }
+  | { kind: "not_found"; query: string };
+
 export const localModels = {
   discover: (provider: string, endpoint: string | null, model: string | null) =>
     isTauri() ? invoke<DiscoveredModel[]>("discover_models", { provider, endpoint, model }) :
@@ -107,3 +124,34 @@ export const localModels = {
   browserInfo: () => call<BrowserWindowInfo[]>("get_browser_info"),
   voiceState: () => call<{ state: string; muted: boolean; recording: boolean }>("get_voice_state"),
 };
+export async function connectionTest(
+  provider: string,
+  endpoint: string,
+  model: string,
+): Promise<ConnectionTestResult> {
+  if (!isTauri()) {
+    // Browser preview cannot reach the local runtime: report honestly
+    // instead of faking success.
+    return {
+      reachable: false,
+      model_available: null,
+      endpoint,
+      latency_ms: null,
+      error_kind: "invalid_endpoint",
+      detail:
+        "Connection tests run in the Descent desktop app (this is the browser preview).",
+      troubleshooting:
+        "Open the installed Descent app, select the local runtime, then test again.",
+    };
+  }
+  return invoke<ConnectionTestResult>("provider_connection_test", {
+    provider,
+    endpoint,
+    model,
+  });
+}
+
+export async function discoverApp(app: string): Promise<AppResolution> {
+  if (!isTauri()) return { kind: "not_found", query: app };
+  return invoke<AppResolution>("discover_app", { app });
+}
